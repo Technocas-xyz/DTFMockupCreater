@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Archive, Check, ChevronDown, Download, Grid3X3, Maximize2, Monitor, Pencil, ShieldCheck, ShoppingCart, Sparkles, Truck, WandSparkles, X, ZoomIn, ZoomOut } from './icons';
+import { Archive, Check, ChevronDown, Download, Grid3X3, Maximize2, Monitor, Pencil, ShieldCheck, Sparkles, WandSparkles, X, ZoomIn, ZoomOut } from './icons';
 import {
   assetDetail, assetLinks, baseName, downloadAsset, extOf, fetchAssetWithHeader, fileSize, fileTypeOf, fmtDateTime, isGone, isImageFile,
   markFinal, moveAsset, printSize, saveDetails, statusLabel, statusTone, titleOf,
@@ -12,7 +12,6 @@ import { STUDIO_TARGETS, refreshVault, toast, useLoad, useThumb } from './vaultS
  * Studio differences: "Move to Design Studio" opens the file in this studio's
  * Artwork Editor, and sales / purchase orders open in Printshop.
  */
-export const PRINTSHOP = 'https://printshop.decoinkssuite.com';
 const FULL_SIZE_LIMIT = 30 * 1024 * 1024;
 const ZOOMS = ['fit', '25', '50', '100', '200', '400'];
 const GARMENTS = ['Tee', 'Hoodie', 'Sweatshirt', 'Long Sleeve', 'Polo', 'Tank', 'Jacket', 'Cap', 'Tote Bag'];
@@ -52,47 +51,23 @@ export function EditRow({ label, value, display, placeholder, list, onSave }) {
   );
 }
 
-function OrderPicker({ links, busy, onPick, onClose }) {
-  return (
-    <div className="avx-modal" role="dialog" aria-label="Move to Sales Order" onClick={onClose}>
-      <div className="avx-modal-box" onClick={e => e.stopPropagation()}>
-        <header><b>Move to Sales Order</b><button type="button" onClick={onClose} aria-label="Close"><X size={18} /></button></header>
-        {links.isError ? <p className="avx-modal-note">{links.error?.message || 'Orders could not be loaded'}</p>
-          : links.data === null ? <p className="avx-modal-note">Printshop has no studio route for this customer's orders yet.</p>
-          : !links.data ? <p className="avx-modal-note">Loading orders…</p>
-          : !links.data.orders?.length ? <p className="avx-modal-note">This customer has no sales orders yet.</p>
-          : <ul>{links.data.orders.map(o => (
-            <li key={o.id}>
-              <span><b>{o.order_number}</b><small>{o.status}{o.order_date ? ` · ${fmtDateTime(o.order_date)}` : ''}{o.total != null ? ` · $${Number(o.total).toFixed(2)}` : ''}</small></span>
-              {links.data.sales_order?.id === o.id && links.data.sales_order.linked
-                ? <em>Linked</em>
-                : <button type="button" disabled={busy} onClick={() => onPick(o.id)}>Move here</button>}
-            </li>))}</ul>}
-      </div>
-    </div>
-  );
-}
-
-const orderLink = (id, number) => <a className="avx-linkbtn" href={`${PRINTSHOP}/orders/${id}`} target="_blank" rel="noopener noreferrer">{number}</a>;
-
 export function VaultPanel({ asset: given, variant = 'general', studio, onClose, onOpenAsset }) {
   const stage = useRef(null);
   const [zoom, setZoom] = useState('fit');
   const [dims, setDims] = useState(null);
-  const [picker, setPicker] = useState(false);
   const [busy, setBusy] = useState(false);
   // What staff have just saved shows at once, before the list is read again.
   const [saved, setSaved] = useState({});
-  useEffect(() => { setZoom('fit'); setDims(null); setPicker(false); setSaved({}); }, [given.id]);
+  useEffect(() => { setZoom('fit'); setDims(null); setSaved({}); }, [given.id]);
   useEffect(() => {
-    const esc = e => e.key === 'Escape' && !document.fullscreenElement && (picker ? setPicker(false) : onClose());
+    const esc = e => e.key === 'Escape' && !document.fullscreenElement && onClose();
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
-  }, [onClose, picker]);
+  }, [onClose]);
 
   const detail = useLoad(() => assetDetail(given.id), [given.id]);
   const asset = { ...given, ...(detail.data || {}), ...saved };
-  const needLinks = ['fnl', 'wrk', 'pr', 'mockup'].includes(variant) || picker;
+  const needLinks = ['fnl', 'wrk', 'pr', 'mockup'].includes(variant);
   const links = useLoad(() => assetLinks(given.id), [given.id], needLinks);
   const L = links.data;
 
@@ -122,7 +97,6 @@ export function VaultPanel({ asset: given, variant = 'general', studio, onClose,
     studio.openIn(asset, STUDIO_TARGETS[0]);
     moveAsset(asset.id, { target: 'design' }).then(r => { if (r?.status) setSaved(s => ({ ...s, status: r.status })); refreshVault(); }).catch(() => { /* status only; the file still opens */ });
   };
-  const toOrder = orderId => run(() => moveAsset(asset.id, { target: 'order', order_id: orderId }), r => `Moved to ${r?.order_number || 'the order'}`).then(r => { if (r) setPicker(false); });
   const final = () => run(() => markFinal([asset.id])).then(r => {
     if (!r) return;
     if (r.updated) { toast.success('Marked final · moved to Ai-Gen Fnl'); onClose(); } else toast.error('Only a working file can be marked final');
@@ -156,7 +130,6 @@ export function VaultPanel({ asset: given, variant = 'general', studio, onClose,
   const added = fmtDateTime(asset.source_modified_at || asset.created_at);
   const tone = statusTone(asset.status);
   const open = l => (l ? <button type="button" className="avx-linkbtn" onClick={() => onOpenAsset?.(l.id)}>{l.code}</button> : '');
-  const order = L?.sales_order ? orderLink(L.sales_order.id, L.sales_order.number) : '';
   const statusRow = <Row label="Status"><span className={`avx-pill ${tone} flat`}>{statusLabel(asset.status)}</span></Row>;
   const qaRow = <Row label="QA Status"><span className={`avx-pill ${asset.qa_approved ? 'green' : 'amber'} flat`}>{asset.qa_approved ? 'Passed' : 'Pending'}</span></Row>;
   const nameRow = <EditRow label={variant === 'mockup' ? 'Mock-up Name' : 'Artwork Name'} value={titleOf(asset)} placeholder="Name this design" onSave={v => saveDetail('artwork_name', v)} />;
@@ -165,56 +138,51 @@ export function VaultPanel({ asset: given, variant = 'general', studio, onClose,
   const facts = {
     general: <>{nameRow}<Row label="File Name">{baseName(asset.file_name)}</Row><Row label="File Type">{fileTypeOf(asset)}</Row>{statusRow}
       <Row label="File Format">{extOf(asset.file_name)}</Row><Row label="File Size">{fileSize(asset.file_size_bytes)}</Row><Row label="Artwork Size">{pixels}</Row><Row label="Resolution">{dpiText}</Row>
-      <Row label="Background">{bg}</Row><Row label="Lead Name">{asset.entity_name}</Row><Row label="Added On">{added}</Row><Row label="Agent Name">{asset.sales_agent_name}</Row></>,
+      <Row label="Background">{bg}</Row><Row label="Lead Name">{asset.entity_name}</Row><Row label="Added On">{added}</Row><Row label="Folder">{asset.folder}</Row></>,
     fnl: <>{nameRow}<Row label="File Name">{baseName(asset.file_name)}</Row><Row label="File Type">{fileTypeOf(asset)}</Row><Row label="Format">{extOf(asset.file_name)}</Row>
       <Row label="File Size">{fileSize(asset.file_size_bytes)}</Row><Row label="Artwork Size">{pixels}</Row><Row label="Resolution">{dpiText}</Row><Row label="Background">{bg}</Row>
       <Row label="Lead Name">{asset.entity_name}</Row><Row label="Added On">{added}</Row>
-      <Row label="Added By">{asset.sender_name}</Row><Row label="Linked Reference">{open(L?.reference)}</Row><Row label="Working File">{open(L?.working)}</Row><Row label="Sales Order">{order}</Row>{statusRow}</>,
+      <Row label="Folder">{asset.folder}</Row><Row label="Linked Reference">{open(L?.reference)}</Row><Row label="Working File">{open(L?.working)}</Row>{statusRow}</>,
     wrk: <>{nameRow}<Row label="File Name">{baseName(asset.file_name)}</Row><Row label="File Type">{fileTypeOf(asset)}</Row><Row label="Format">{extOf(asset.file_name)}</Row>
       <Row label="File Size">{fileSize(asset.file_size_bytes)}</Row><Row label="Artwork Size">{pixels}</Row><Row label="Resolution">{dpiText}</Row><Row label="Background">{bg}</Row><Row label="Lead Name">{asset.entity_name}</Row>
-      <Row label="Added On">{added}</Row><Row label="Added By">{asset.sender_name}</Row><Row label="Linked Reference">{open(L?.reference)}</Row>{statusRow}</>,
+      <Row label="Added On">{added}</Row><Row label="Folder">{asset.folder}</Row><Row label="Linked Reference">{open(L?.reference)}</Row>{statusRow}</>,
     source: <>{nameRow}<Row label="File Name">{baseName(asset.file_name)}</Row><Row label="File Type">{fileTypeOf(asset)}</Row><Row label="Format">{extOf(asset.file_name)}</Row>
       <Row label="File Size">{fileSize(asset.file_size_bytes)}</Row><Row label="Artwork Size">{pixels}</Row><Row label="Resolution">{dpiText}</Row><Row label="Background">{bg}</Row><Row label="Lead Name">{asset.entity_name}</Row>
-      <Row label="Added On">{added}</Row><Row label="Added By">{asset.sender_name}</Row>{statusRow}</>,
+      <Row label="Added On">{added}</Row><Row label="Folder">{asset.folder}</Row>{statusRow}</>,
     pr: <>{nameRow}<Row label="File Name">{baseName(asset.file_name)}</Row><Row label="Format">{extOf(asset.file_name)}</Row><Row label="File Size">{fileSize(asset.file_size_bytes)}</Row>
       <Row label="Print Size">{print}</Row><Row label="Pixel Dimensions">{pixels}</Row><Row label="Resolution">{dpiText}</Row><Row label="Background">{bg}</Row>
-      <Row label="Lead / Customer">{asset.entity_name}</Row><Row label="Added On">{added}</Row><Row label="Added By">{asset.sender_name}</Row>
-      <Row label="Linked Artwork">{open(L?.working || L?.reference)}</Row><Row label="Sales Order">{order}</Row>{qaRow}</>,
+      <Row label="Lead / Customer">{asset.entity_name}</Row><Row label="Added On">{added}</Row><Row label="Folder">{asset.folder}</Row>
+      <Row label="Linked Artwork">{open(L?.working || L?.reference)}</Row>{qaRow}</>,
     gangsheet: <><Row label="File Name">{baseName(asset.file_name)}</Row><Row label="Format">{extOf(asset.file_name)}</Row>
       <Row label="Sheet Size">{print}</Row><Row label="Pixel Dimensions">{pixels}</Row>
       <EditRow label="Designs" value={asset.designs != null ? String(asset.designs) : ''} placeholder="How many designs" onSave={v => saveDetail('designs', v)} />
       <EditRow label="Qty" value={asset.qty != null ? String(asset.qty) : ''} placeholder="How many pieces" onSave={v => saveDetail('qty', v)} />
       <EditRow label="Utilization" value={asset.utilization_pct != null ? String(Number(asset.utilization_pct)) : ''} display={asset.utilization_pct != null ? `${Number(asset.utilization_pct)}%` : ''} placeholder="0 to 100" onSave={v => saveDetail('utilization_pct', v)} />
       <Row label="Lead / Customer">{asset.entity_name}</Row>
-      <Row label="Sales Order">{asset.so_id ? orderLink(asset.so_id, asset.so_number) : order}</Row>
-      <Row label="Added By">{asset.sender_name}</Row>{qaRow}
-      <Row label="Purchase Order">{asset.po_status ? <span className={`avx-pill ${/closed|shipped/i.test(asset.po_status) ? 'green' : /production|sent/i.test(asset.po_status) ? 'blue' : 'amber'} flat`}>{asset.po_status}</span> : ''}</Row></>,
+      <Row label="Folder">{asset.folder}</Row>{qaRow}</>,
     mockup: <>{nameRow}<Row label="File Name">{baseName(asset.file_name)}</Row><Row label="Format">{extOf(asset.file_name)}</Row><Row label="File Size">{fileSize(asset.file_size_bytes)}</Row>
       <Row label="Lead / Customer">{asset.entity_name}</Row>
       <EditRow label="Garment" value={asset.garment || ''} list={GARMENTS} placeholder="Tee, Hoodie…" onSave={v => saveDetail('garment', v)} />
       <EditRow label="Color" value={asset.garment_color || ''} placeholder="Black, White…" onSave={v => saveDetail('garment_color', v)} />
       <EditRow label="View" value={asset.view_side || ''} list={VIEWS} placeholder="Front, Back…" onSave={v => saveDetail('view_side', v)} />
-      <Row label="Artwork Size">{print || pixels}</Row><Row label="Added On">{added}</Row><Row label="Added By">{asset.sender_name}</Row>
+      <Row label="Artwork Size">{print || pixels}</Row><Row label="Added On">{added}</Row><Row label="Folder">{asset.folder}</Row>
       <Row label="Linked Artwork">{open(L?.final)}</Row>{statusRow}</>,
   };
 
   const design = <button type="button" onClick={toDesign} disabled={busy}><Monitor size={18} />Open in Artwork Editor</button>;
   const download = <button type="button" className="primary" onClick={() => downloadAsset(asset).catch(e => toast.error(e.message || 'Download failed'))}><Download size={18} />Download File</button>;
-  const toSalesOrder = <button type="button" onClick={() => setPicker(true)}><ShoppingCart size={18} />Move to Sales Order</button>;
   const ai = label => <button type="button" onClick={() => move('ai')} disabled={busy}><Sparkles size={18} />{label}</button>;
   const smart = label => <button type="button" onClick={() => move('smart')} disabled={busy}><WandSparkles size={18} />{label}</button>;
   const gangsheet = (label, primary) => <button type="button" className={primary ? 'primary' : undefined} onClick={() => studio.openIn(asset, STUDIO_TARGETS[2])}><Grid3X3 size={18} />{label}</button>;
-  const po = (orderId, why) => <button type="button" disabled={!orderId} title={orderId ? undefined : why}
-    onClick={() => orderId && window.open(`${PRINTSHOP}/purchase-orders/new?order=${orderId}`, '_blank', 'noopener,noreferrer')}><Truck size={18} />Move to Purchase Order</button>;
   const buttons = {
     general: <>{design}{ai('Move to AI Studio')}{smart('Move to Smart Studio')}{download}</>,
     source: <>{design}{ai('Move to AI Studio')}{smart('Move to Smart Studio')}{download}</>,
-    fnl: <>{design}{smart('Move to Smart Studio')}{toSalesOrder}{download}</>,
+    fnl: <>{design}{smart('Move to Smart Studio')}{download}</>,
     wrk: <>{design}{ai('Open in AI Studio')}
       <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Mark ${baseName(asset.file_name)} as final? It moves to Ai-Gen Fnl and becomes production-ready.`)) final(); }}><ShieldCheck size={18} />Mark as Final</button>{download}</>,
-    pr: <>{smart('Open in Smart Studio')}{gangsheet('Send to Gangsheet Builder', true)}{po(L?.sales_order?.id, 'This customer has no sales order to buy against yet')}{download}</>,
-    mockup: <>{design}{toSalesOrder}<button type="button" onClick={() => move('output')} disabled={busy}><Archive size={18} />Move to Output Vault</button>{download}</>,
-    gangsheet: <>{gangsheet('Open in Gangsheet Builder')}{po(asset.so_id, 'This gang sheet has no sales order to buy against yet')}
+    pr: <>{smart('Open in Smart Studio')}{gangsheet('Send to Gangsheet Builder', true)}{download}</>,
+    mockup: <>{design}<button type="button" onClick={() => move('output')} disabled={busy}><Archive size={18} />Move to Output Vault</button>{download}</>,
+    gangsheet: <>{gangsheet('Open in Gangsheet Builder')}
       <button type="button" onClick={() => downloadAsset(asset).catch(e => toast.error(e.message || 'Download failed'))}><Download size={18} />Download File</button></>,
   };
 
@@ -244,7 +212,6 @@ export function VaultPanel({ asset: given, variant = 'general', studio, onClose,
 
       <dl className="avx-facts">{facts[variant]}</dl>
       <div className="avx-actions">{buttons[variant]}</div>
-      {picker && <OrderPicker links={links} busy={busy} onPick={toOrder} onClose={() => setPicker(false)} />}
     </aside>
   );
 }

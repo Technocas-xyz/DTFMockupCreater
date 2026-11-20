@@ -54,7 +54,7 @@ export function ReferencePanel({ row, onClose, onViewArtwork }) {
         <div><b>Customer</b><Field icon={<User size={17} />}>{row.entity_name}</Field></div>
         <div><b>Reference ID</b><Field icon={<Link2 size={17} />} blue>{row.reference_code}</Field></div>
         <div><b>Added On</b><Field icon={<Calendar size={17} />}>{fmtDateTime(row.added_at)}</Field></div>
-        <div><b>Added By</b><Field icon={<User size={17} />}>{row.added_by_name}</Field></div>
+        <div><b>Folder</b><Field icon={<User size={17} />}>{row.folder}</Field></div>
       </div>
 
       <div className="avx-ref-edit">
@@ -73,7 +73,7 @@ export function ReferencePanel({ row, onClose, onViewArtwork }) {
       <div className="avx-ref-actions">
         <button type="button" className="primary" onClick={move} disabled={busy === 'move'}><Sparkles size={18} />Move to AI Studio</button>
         <button type="button" onClick={() => onViewArtwork(row)}><ExternalLink size={18} />View AI-Gen Artwork</button>
-        {isFile && <button type="button" onClick={() => downloadAsset({ id: row.asset_id, file_name: row.file_name }).catch(e => toast.error(e.message || 'Download failed'))}>Download File</button>}
+        {isFile && <button type="button" onClick={() => downloadAsset({ id: row.file_id || row.asset_id, file_name: row.file_name }).catch(e => toast.error(e.message || 'Download failed'))}>Download File</button>}
       </div>
     </aside>
   );

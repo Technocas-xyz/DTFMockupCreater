@@ -2,10 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Archive, Check, ChevronDown, Images, RefreshCw, SlidersHorizontal } from './icons';
 import { assetCode, extOf, fileTypeOf, fmtDateTime, listView, orderTypeLabel, shopNow, statusLabel, statusTone, statusValue, toIsoDate, viewStats } from './vaultKit';
 import {
-  CategoryCards, CategoryTabs, CommandBar, FacetFilters, Pager, RowMenu, StudioPicked, Thumb, bulkChange, cn, saveCsv, studioList, useLoad, useVaultLive,
+  CategoryCards, CategoryTabs, CommandBar, FacetFilters, Pager, RowMenu, StudioPicked, Thumb, bulkChange, cn, saveCsv, useLoad, useVaultLive,
 } from './vaultShared';
 import { VaultPanel } from './VaultPanel';
-import { PartialNote } from './PartialNote';
 
 /** All Assets, ported from Printshop's GeneralView.tsx. */
 const STATUSES = ['Added', 'Ready to Send', 'Sent to Customer', 'Pending Approval', 'Changes Requested', 'Finalized',
@@ -31,8 +30,6 @@ export function GeneralView({ category, onCategory, seed, studio }) {
   const [period, setPeriod] = useState('Custom');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [agent, setAgent] = useState('');
-  const [designer, setDesigner] = useState('');
   const [qa, setQa] = useState('');
   const [ready, setReady] = useState('');
   const [more, setMore] = useState(false);
@@ -46,14 +43,13 @@ export function GeneralView({ category, onCategory, seed, studio }) {
 
   const filters = useMemo(() => ({
     search: q || undefined, order_type: orderType || undefined, status: status ? statusValue(status) : undefined, from: from || undefined, to: to || undefined,
-    entity_search: entity || undefined, agent_search: agent || undefined, designer_search: designer || undefined, qa: qa || undefined, ready: ready || undefined,
+    entity_search: entity || undefined, qa: qa || undefined, ready: ready || undefined,
     entity_key: customer || undefined, folder: folder || undefined,
-  }), [q, orderType, status, from, to, entity, agent, designer, qa, ready, customer, folder]);
+  }), [q, orderType, status, from, to, entity, qa, ready, customer, folder]);
   const params = useMemo(() => ({ ...filters, category: category || undefined, page, limit }), [filters, category, page, limit]);
   const list = useLoad(() => listView(params), [JSON.stringify(params)]);
   const stats = useLoad(() => viewStats(filters), [JSON.stringify(filters)]);
   const rows = list.data?.rows ?? [];
-  const partial = Boolean(list.data?.partial);
   const total = Number(list.data?.total ?? 0);
   const pages = Math.max(1, Math.ceil(total / limit));
   const shownActive = active && (rows.find(r => r.id === active.id) || active);
@@ -64,7 +60,7 @@ export function GeneralView({ category, onCategory, seed, studio }) {
 
   const applyPeriod = p => { const r = periodRange(p); setPeriod(p); setFrom(r.from); setTo(r.to); setPage(1); };
   const clear = () => {
-    setSearch(''); setQ(''); onCategory(''); setOrderType(''); setStatus(''); setEntity(''); setCustomer(''); setFolder(''); setFrom(''); setTo(''); setAgent(''); setDesigner(''); setQa(''); setReady('');
+    setSearch(''); setQ(''); onCategory(''); setOrderType(''); setStatus(''); setEntity(''); setCustomer(''); setFolder(''); setFrom(''); setTo(''); setQa(''); setReady('');
     setPeriod('Custom'); setPage(1);
   };
   const pick = c => { onCategory(c); setPage(1); };
@@ -74,7 +70,7 @@ export function GeneralView({ category, onCategory, seed, studio }) {
     <div className={cn('avx', shownActive && 'with-panel')}>
       <div className="avx-main">
         <CommandBar search={search} onSearch={setSearch} connected={connected} watching={cursor?.watching} studio={viewStudio}
-          target={ticked[0] || shownActive} exportCsv={() => saveCsv(params, studioList)} />
+          target={ticked[0] || shownActive} exportCsv={() => saveCsv(params)} />
 
         <div className="avx-periods" role="tablist" aria-label="Period">
           {PERIODS.map(p => <button key={p} type="button" role="tab" aria-selected={period === p} className={period === p ? 'on' : ''} onClick={() => applyPeriod(p)}>{p}</button>)}
@@ -93,8 +89,6 @@ export function GeneralView({ category, onCategory, seed, studio }) {
         </div>
         {more && <div className="avx-more">
           <FacetFilters filters={{ category: category || undefined }} customer={customer} folder={folder} onCustomer={k => { setCustomer(k); setFolder(''); setPage(1); }} onFolder={f => { setFolder(f); setPage(1); }} />
-          <label><span>Sales agent</span><input className="avx-in" value={agent} onChange={e => { setAgent(e.target.value); setPage(1); }} placeholder="All agents" /></label>
-          <label><span>Designer</span><input className="avx-in" value={designer} onChange={e => { setDesigner(e.target.value); setPage(1); }} placeholder="All designers" /></label>
           <label><span>Date from</span><input className="avx-in" type="date" value={from} onChange={e => { setFrom(e.target.value); setPage(1); }} /></label>
           <label><span>Date to</span><input className="avx-in" type="date" value={to} onChange={e => { setTo(e.target.value); setPage(1); }} /></label>
           <label><span>QA approved</span><span className="avx-sel"><select value={qa} onChange={e => { setQa(e.target.value); setPage(1); }}><option value="">All</option><option value="yes">Yes</option><option value="no">No</option></select><ChevronDown size={15} /></span></label>
@@ -102,7 +96,6 @@ export function GeneralView({ category, onCategory, seed, studio }) {
         </div>}
 
         <CategoryTabs category={category} onPick={pick} />
-        {partial && <PartialNote what="order type" />}
 
         <StudioPicked ticked={ticked} studio={viewStudio} onClear={() => setPicked(new Set())}>
           <button type="button" onClick={() => change({ status: 'Archived' })}><Archive size={15} />Move to Archive</button>

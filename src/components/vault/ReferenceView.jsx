@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, ChevronDown, ChevronUp, Images, Plus, RefreshCw, SlidersHorizontal, X } from './icons';
 import { REF_TYPE_LABEL, createReference, dayShift, downloadAsset, fmtDateTime, getJson, listReferences, refKey, shopNow, shownDate, toIsoDate, viewStats } from './vaultKit';
-import { CategoryCards, CategoryTabs, CommandBar, Pager, Thumb, cn, refreshVault, saveCsv, studioList, toast, useLoad, useVaultLive } from './vaultShared';
+import { CategoryCards, CategoryTabs, CommandBar, Pager, Thumb, cn, refreshVault, saveCsv, toast, useLoad, useVaultLive } from './vaultShared';
 import { ReferencePanel } from './ReferencePanel';
-import { PartialNote } from './PartialNote';
 
 /** Reference, ported from Printshop's ReferenceView.tsx: reference files, and briefs that are only words. */
 const STATUSES = ['Added', 'Sent to AI Studio', 'Archived'];
@@ -92,7 +91,6 @@ export function ReferenceView({ category, onCategory, onViewArtwork, studio }) {
   const list = useLoad(() => listReferences(params), [JSON.stringify(params)]);
   const stats = useLoad(() => viewStats(base), [JSON.stringify(base)]);
   const rows = list.data?.rows ?? [];
-  const partial = Boolean(list.data?.partial);
   const total = Number(list.data?.total ?? 0);
   const pages = Math.max(1, Math.ceil(total / limit));
   const active = rows.find(r => refKey(r) === activeKey);
@@ -103,13 +101,12 @@ export function ReferenceView({ category, onCategory, onViewArtwork, studio }) {
   const asAsset = r => (r && r.asset_id ? { ...r, id: r.asset_id } : undefined);
   const tickedFiles = rows.filter(r => picked.has(refKey(r)) && r.kind === 'file').map(asAsset);
   const viewStudio = { ...studio, selection: tickedFiles, onDone: () => setPicked(new Set()) };
-  const offline = partial ? 'Needs the Printshop references route' : undefined;
 
   return (
     <div className={cn('avx', active && 'with-panel')}>
       <div className="avx-main">
         <CommandBar search={search} onSearch={setSearch} connected={connected} watching={cursor?.watching} studio={viewStudio}
-          target={tickedFiles[0] || asAsset(active)} exportCsv={() => saveCsv({ ...base, category: 'reference' }, studioList)} />
+          target={tickedFiles[0] || asAsset(active)} exportCsv={() => saveCsv({ ...base, category: 'reference' })} />
 
         <div className="avx-daterow">
           <b>Date Range</b>
@@ -131,7 +128,7 @@ export function ReferenceView({ category, onCategory, onViewArtwork, studio }) {
           <label><span>Status</span><span className="avx-sel"><select value={status} onChange={e => { setStatus(e.target.value); setPage(1); }} aria-label="Status">
             <option value="">All Statuses</option>{STATUSES.map(s => <option key={s}>{s}</option>)}</select><ChevronDown size={15} /></span></label>
           <label><span>Lead / Customer</span><input className="avx-in boxed" value={entity} onChange={e => { setEntity(e.target.value); setPage(1); }} placeholder="All leads & customers" /></label>
-          <label title={offline}><span>Reference Type</span><span className="avx-sel"><select value={refType} disabled={partial} onChange={e => { setRefType(e.target.value); setPage(1); }} aria-label="Reference type">
+          <label><span>Reference Type</span><span className="avx-sel"><select value={refType} onChange={e => { setRefType(e.target.value); setPage(1); }} aria-label="Reference type">
             <option value="">All types</option>{TYPES.map(t => <option key={t} value={t}>{REF_TYPE_LABEL[t]}</option>)}</select><ChevronDown size={15} /></span></label>
           <button type="button" className={cn('avx-link', more && 'on')} onClick={() => setMore(v => !v)} aria-expanded={more}><SlidersHorizontal size={17} />More Filters</button>
           <button type="button" className="avx-link" onClick={clear}><RefreshCw size={16} />Clear Filters</button>
@@ -141,14 +138,13 @@ export function ReferenceView({ category, onCategory, onViewArtwork, studio }) {
           <label><span>Date from</span><input className="avx-in" type="date" value={span === 'custom' ? from : ''} onChange={e => { setSpan('custom'); setFrom(e.target.value); setPage(1); }} /></label>
           <label><span>Date to</span><input className="avx-in" type="date" value={span === 'custom' ? to : ''} onChange={e => { setSpan('custom'); setTo(e.target.value); setPage(1); }} /></label>
         </div>}
-        {partial && <PartialNote what="text-only briefs, reference types, summaries and themes" />}
 
         <div className="avx-tablecard">
           <div className="avx-scroll">
             <table className="avx-table fnl ref">
               <thead><tr>
                 <th className="c-ck"><input type="checkbox" checked={allTicked} onChange={() => setPicked(allTicked ? new Set() : new Set(rows.map(refKey)))} aria-label="Select this page" /></th>
-                <th><button type="button" className="avx-sort" disabled={partial} title={offline} onClick={() => { setAsc(v => !v); setPage(1); }} aria-label="Sort by added on">Added On {asc ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button></th>
+                <th><button type="button" className="avx-sort" onClick={() => { setAsc(v => !v); setPage(1); }} aria-label="Sort by added on">Added On {asc ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button></th>
                 <th>Thumbnail</th><th>Lead / Customer</th><th>Reference ID</th><th>Reference Type</th><th>Reference Summary</th><th>Design Themes</th><th className="c-act">Actions</th>
               </tr></thead>
               <tbody>

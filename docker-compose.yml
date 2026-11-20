@@ -5,6 +5,7 @@ services:
       - "8095:80"
     volumes:
       - garment-data:/var/www/html/api/garment-data
+      - vault-index:/var/lib/dtf-vault
     environment:
       - DB_SCHEMA=dtf
       # Required so api/auth.php?action=sso can validate the X-DECOINKS-SSO-SECRET
@@ -17,8 +18,24 @@ services:
       - decoinks_central
     restart: unless-stopped
 
+  # Keeps the Vault's Nextcloud index fresh (api/vault/sync.php): a full walk of
+  # Leads 2.0 and PO hourly, a change search every 20 s in between.
+  vault-sync:
+    image: dtfmockupcreater-app:latest
+    # The change loop, and beside it the slow loop that makes previews of images over 50 MB.
+    command: ["sh", "-c", "php /var/www/html/api/vault/sync.php --masters & exec php /var/www/html/api/vault/sync.php --loop"]
+    user: www-data
+    env_file:
+      - /root/decoinks/backend/.env
+    volumes:
+      - vault-index:/var/lib/dtf-vault
+    depends_on:
+      - app
+    restart: unless-stopped
+
 volumes:
   garment-data:
+  vault-index:
 
 networks:
   decoinks_central:

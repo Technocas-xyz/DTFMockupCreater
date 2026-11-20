@@ -12,7 +12,7 @@ FROM php:8.2-apache
 RUN a2enmod rewrite headers
 
 # PostgreSQL is shared by the suite; keep MySQL support only for emergency rollback.
-RUN apt-get update && apt-get install -y libcurl4-openssl-dev libpq-dev && \
+RUN apt-get update && apt-get install -y libcurl4-openssl-dev libpq-dev libvips-tools && \
     docker-php-ext-install pdo pdo_mysql pdo_pgsql curl && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
@@ -51,6 +51,9 @@ RUN echo '<Directory /var/www/html>\n\
     Require all granted\n\
 </Directory>' > /etc/apache2/conf-available/app.conf && \
     a2enconf app
+
+# The studio's own Nextcloud index (api/vault): outside the web root, on a volume.
+RUN mkdir -p /var/lib/dtf-vault && chown www-data:www-data /var/lib/dtf-vault
 
 # Set proper permissions
 RUN chown -R www-data:www-data /var/www/html

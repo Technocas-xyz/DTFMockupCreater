@@ -4,7 +4,7 @@ import {
   Grid3X3, ImageIcon, Images, Layers, ListChecks, Megaphone, Monitor, MoreHorizontal, Search, ShieldCheck, Sparkles, Tag, Upload, X,
 } from './icons';
 import {
-  bridgeUrl, downloadAsset, extOf, getJson, isGone, isImageFile, listFilters, markGone, revision, rowsToCsv, sendJson, thumbUrl, toIsoDate, shopNow,
+  bulkUpdate, downloadAsset, extOf, getJson, isGone, isImageFile, markGone, revision, thumbUrl, toIsoDate, shopNow, vaultUrl,
 } from './vaultKit';
 
 /**
@@ -90,7 +90,7 @@ async function loadThumb(asset, w, h) {
   if (thumbCache.has(url)) return thumbCache.get(url);
   const p = fetch(url).then(async res => {
     if (res.status === 404) { markGone(asset.asset_id || asset.id); throw new Error('gone'); }
-    if (!res.ok) throw new Error('thumb');
+    if (res.status === 204 || !res.ok) throw new Error('no preview');
     return URL.createObjectURL(await res.blob());
   });
   thumbCache.set(url, p);
@@ -192,34 +192,26 @@ export function useVaultLive() {
 }
 
 // ── Actions shared by the screens ───────────────────────────────────────────
-/** Status / QA changes on many files at once (Printshop PATCH /vault/assets/bulk). */
+/** Status / QA changes on many files at once, written onto the Nextcloud files. */
 export async function bulkChange(ids, body) {
   try {
-    await sendJson('bulk', {}, 'PATCH', { ids, ...body });
+    await bulkUpdate({ ids, ...body });
     toast.success(`${ids.length} file${ids.length === 1 ? '' : 's'} updated`);
     refreshVault();
     return true;
   } catch (e) { toast.error(e.message || 'Update failed'); return false; }
 }
 
-/** CSV of what the screen lists: Printshop's export when it has the route, else built here from the same rows. */
-export async function saveCsv(params, lister) {
-  const name = `artwork-vault-${toIsoDate(shopNow())}.csv`;
-  const save = blob => { const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; a.click(); window.setTimeout(() => URL.revokeObjectURL(u), 30000); };
+/** CSV of what the screen lists (every page, not just this one). */
+export async function saveCsv(params) {
   try {
-    const res = await fetch(await bridgeUrl('export', { ...params, page: undefined, limit: undefined }), { cache: 'no-store' });
-    if (res.ok && /csv/i.test(res.headers.get('content-type') || '')) { save(await res.blob()); return; }
-    // No export route: page through the list (60 a page, at most 5 000 rows).
-    const rows = [];
-    for (let p = 1; p <= 84; p++) {
-      const d = await lister({ ...listFilters(params), exclude_thumbs: true, page: p, limit: 60 });
-      rows.push(...(d.rows || []));
-      if (rows.length >= Number(d.total || 0) || !(d.rows || []).length) break;
-    }
-    save(new Blob([rowsToCsv(rows)], { type: 'text/csv;charset=utf-8' }));
+    const res = await fetch(await vaultUrl('export', { ...params, page: undefined, limit: undefined }), { cache: 'no-store' });
+    if (!res.ok) throw new Error('export');
+    const u = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a'); a.href = u; a.download = `artwork-vault-${toIsoDate(shopNow())}.csv`; a.click();
+    window.setTimeout(() => URL.revokeObjectURL(u), 30000);
   } catch { toast.error('Artwork export failed'); }
 }
-export const studioList = params => getJson('vault', params);
 
 function usePopover() {
   const [open, setOpen] = useState(false);
@@ -300,7 +292,7 @@ export function FacetFilters({ filters, customer, folder, onCustomer, onFolder }
       <label className="avx-facet"><span>Customer folder</span><input className="avx-in boxed" list={listId} value={term} onChange={e => pickByName(e.target.value)} placeholder={`All customers${customers.length ? ` (${customers.length})` : ''}`} />
         <datalist id={listId}>{customers.map(c => <option key={c.key} value={c.name}>{`${c.files} files`}</option>)}</datalist></label>
       <label className="avx-facet"><span>Folder</span><span className="avx-sel"><select value={folder} disabled={!customer} onChange={e => onFolder(e.target.value)} aria-label="Folder">
-        <option value="">{customer ? 'All folders' : 'Pick a customer first'}</option>{folders.map(f => <option key={f.key} value={f.key}>{`${f.key} (${f.files})`}</option>)}</select><ChevronDown size={15} /></span></label>
+        <option value="">{customer ? 'All folders' : 'Pick customer'}</option>{folders.map(f => <option key={f.key} value={f.key}>{`${f.key} (${f.files})`}</option>)}</select><ChevronDown size={15} /></span></label>
     </>
   );
 }

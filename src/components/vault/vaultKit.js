@@ -1,19 +1,15 @@
 import { detectApiBase } from '../../utils/apiConfig';
 
 /**
- * Artwork Vault, Design Studio side (2026-11-20). A port of Printshop's
- * components/artwork/vaultKit.ts: the same helpers, plus the one data layer that
- * reaches Printshop through api/central-artwork.php.
- *
- * Printshop's per-view routes are not all reachable with the studio's vault token
- * yet (docs/vault-studio-endpoints.md). Each read tries the per-view route first;
- * when Printshop answers that the route does not exist, it falls back to the
- * general studio list (which already filters by category, status, QA, dates,
- * customer and folder) and remembers the answer, so the missing route is asked
- * once per page load. Writes have no fallback: they say the route is missing.
+ * Artwork Vault, Design Studio side. A port of Printshop's
+ * components/artwork/vaultKit.ts for the look; the data comes straight from
+ * Nextcloud (owner, 20 Nov 2026) through the studio's own api/nc-vault.php,
+ * which keeps an index of the Nextcloud files and writes staff edits onto the
+ * file itself. Printshop is reached only by the two flows that still need it:
+ * the Artwork Editor's save-back and Task Management's artwork links
+ * (central-artwork.php: handoff, content by token, upload, pieces).
  */
 
-// ── Bridge ───────────────────────────────────────────────────────────────────
 let basePromise = null;
 export const apiBase = () => (basePromise ||= detectApiBase().catch(() => '/api'));
 
@@ -22,117 +18,50 @@ const qs = (params = {}) => {
   Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') p.set(k, String(v)); });
   return p.toString();
 };
+/** The studio's Nextcloud vault endpoint. */
+export async function vaultUrl(action, params) {
+  const q = qs(params);
+  return `${await apiBase()}/nc-vault.php?action=${action}${q ? `&${q}` : ''}`;
+}
+/** The Printshop bridge, for the editor hand-off and uploads only. */
 export async function bridgeUrl(action, params) {
   const q = qs(params);
   return `${await apiBase()}/central-artwork.php?action=${action}${q ? `&${q}` : ''}`;
 }
 
-export class BridgeError extends Error {
-  constructor(message, status, missing) { super(message); this.status = status; this.missing = missing; }
+export class VaultError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
 }
-/**
- * Printshop answers a route it does not have with 404 "No such endpoint" — or, for a
- * path under /artworks that is not a studio route, its staff gate's 401
- * "No token provided" (the studio never sends a Bearer token).
- */
-export const isMissingRoute = (status, message = '') =>
-  (status === 404 && /no such endpoint/i.test(message)) || (status === 401 && /no token provided/i.test(message));
-
-async function call(action, params, init) {
-  const res = await fetch(await bridgeUrl(action, params), { cache: 'no-store', ...init });
+async function call(url, init) {
+  const res = await fetch(url, { cache: 'no-store', ...init });
   let body = null;
   try { body = await res.json(); } catch { /* not JSON */ }
-  if (!res.ok) {
-    const msg = body?.message || body?.detail || `Request failed (${res.status})`;
-    const missing = isMissingRoute(res.status, msg);
-    throw new BridgeError(missing ? `Printshop has no studio route for "${action}" yet` : msg, res.status, missing);
-  }
+  if (!res.ok) throw new VaultError(body?.message || body?.detail || `Request failed (${res.status})`, res.status);
   return body && 'data' in body ? body.data : body;
 }
-export const getJson = (action, params) => call(action, params);
-export const sendJson = (action, params, method, payload) =>
-  call(action, params, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload ?? {}) });
+export const getJson = async (action, params) => call(await vaultUrl(action, params));
+export const sendJson = async (action, params, method, payload) =>
+  call(await vaultUrl(action, params), { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload ?? {}) });
+export const getBridge = async (action, params) => call(await bridgeUrl(action, params));
 
-// Which per-view routes Printshop has turned out not to have, this page load.
-const missingRoutes = new Set();
-export const routeMissing = action => missingRoutes.has(action);
-async function tryRoute(action, params) {
-  if (missingRoutes.has(action)) return { missing: true };
-  try { return { data: await getJson(action, params) }; } catch (e) {
-    if (e.missing) { missingRoutes.add(action); return { missing: true }; }
-    throw e;
-  }
-}
-
-// The general studio list: one page is 12–60 rows. A screen page of another size is
-// cut out of the server pages that cover it.
-const STUDIO_PAGE = 60;
-export function studioPagesFor(page, limit) {
-  const start = (page - 1) * limit, end = start + limit;
-  const first = Math.floor(start / STUDIO_PAGE) + 1, last = Math.floor((end - 1) / STUDIO_PAGE) + 1;
-  return { first, last, offset: start - (first - 1) * STUDIO_PAGE, limit };
-}
-// Only the filters the general list honours go to it.
-const LIST_FILTERS = ['category', 'exclude_thumbs', 'status', 'qa', 'ready', 'from', 'to', 'search', 'entity_search', 'entity_key', 'folder', 'order_type', 'agent_search', 'designer_search'];
-export const listFilters = params => Object.fromEntries(Object.entries(params).filter(([k]) => LIST_FILTERS.includes(k)));
-
-async function listViaStudio(params) {
-  const { first, last, offset, limit } = studioPagesFor(params.page || 1, params.limit || 10);
-  // Printshop's Vault never lists the "-THUMB" copies (exclude_thumbs on list, stats and export); the general list honours the same flag.
-  const base = { ...listFilters(params), exclude_thumbs: true };
-  const pages = [];
-  for (let p = first; p <= last; p++) pages.push(getJson('vault', { ...base, page: p, limit: STUDIO_PAGE }));
-  const got = await Promise.all(pages);
-  const rows = got.flatMap(g => g?.rows || []).slice(offset, offset + limit);
-  return { rows, total: Number(got[0]?.total || 0), page: params.page || 1, limit, partial: true };
-}
-
-/** One page of a view. `partial` says the rows came from the general list (no agent, sizes, details …). */
-export async function listView(params) {
-  const r = await tryRoute('view', params);
-  if (!r.missing) return { ...r.data, rows: r.data?.rows || [], partial: false };
-  return listViaStudio(params);
-}
-
-/** The eight cards' counts. Without the stats route, one small count per view. */
-export async function viewStats(filters) {
-  const r = await tryRoute('stats', filters);
-  if (!r.missing) return r.data || {};
-  const base = { ...listFilters(filters), exclude_thumbs: true };
-  const keys = ['', ...CATEGORY_KEYS];
-  const totals = await Promise.all(keys.map(c => getJson('vault', { ...base, category: c || undefined, page: 1, limit: 12 }).then(d => Number(d?.total || 0)).catch(() => null)));
-  const out = {};
-  keys.forEach((c, i) => { if (totals[i] != null) out[c ? `cat_${c}` : 'total_assets'] = totals[i]; });
-  return out;
-}
-
-export async function listReferences(params) {
-  const r = await tryRoute('references', params);
-  if (!r.missing) return { ...r.data, rows: r.data?.rows || [], partial: false };
-  // Without it, the reference *files* still list (the REF/SRC rows); the word-only briefs cannot.
-  const list = await listViaStudio({ ...params, category: 'reference' });
-  return { ...list, rows: list.rows.map(fileAsReference) };
-}
-/** A vault file shown as a row of the Reference screen, with only what the file itself says. */
-export function fileAsReference(a) {
-  return {
-    ...a, kind: 'file', asset_id: a.id, ref_id: null, reference_code: assetCode(a),
-    added_at: a.source_modified_at || a.created_at, ref_type: 'image', summary: null, customer_text: null, themes: [], added_by_name: a.sender_name || null,
-  };
-}
-
+const withRows = d => ({ ...d, rows: d?.rows || [], total: Number(d?.total || 0) });
+export const listView = params => getJson('view', params).then(withRows);
+export const viewStats = filters => getJson('stats', filters).then(d => d || {});
+export const listReferences = params => getJson('references', params).then(withRows);
 export const facets = filters => getJson('facets', filters);
 export const revision = () => getJson('revision');
-// Without the route, the panel draws from the row it was opened with (null here).
-export const assetDetail = id => tryRoute('detail', { id }).then(r => (r.missing ? null : r.data));
-export const assetLinks = id => tryRoute('links', { id }).then(r => (r.missing ? null : r.data));
+export const assetDetail = id => getJson('detail', { id });
+export const assetLinks = id => getJson('links', { id });
 export const saveDetails = (id, body) => sendJson('details', { id }, 'PUT', body);
 export const markFinal = ids => sendJson('final', {}, 'POST', { ids });
 export const moveAsset = (id, body) => sendJson('move', { id }, 'POST', body);
+export const bulkUpdate = body => sendJson('bulk', {}, 'PATCH', body);
 export const createReference = body => sendJson('ref_create', {}, 'POST', body);
 export const saveReference = body => sendJson('ref_save', {}, 'PUT', body);
 export const moveReference = id => sendJson('ref_move', { id }, 'POST', {});
 export const trashAssets = ids => sendJson('trash', {}, 'POST', { ids });
+/** Printshop's asset id for each Nextcloud file id it has indexed: { [fileId]: printshopId }. */
+export const printshopIds = ids => getJson('ps_ids', { ids: ids.join(',') });
 
 // ── Files: thumbnails, bytes, and the 404 memory ────────────────────────────
 // A file Nextcloud no longer has is marked once and never asked for again this session.
@@ -142,14 +71,14 @@ export const markGone = id => { if (id) goneFiles.add(id); };
 
 export async function thumbUrl(asset, w = 320, h = 240) {
   const id = asset.asset_id || asset.id;
-  return bridgeUrl('thumb', { id, w, h, v: asset.preview_key || asset.etag || asset.version_no || '' });
+  return vaultUrl('thumb', { id, w, h, v: asset.preview_key || asset.etag || asset.version_no || '' });
 }
 export async function fetchAssetBlob(asset) {
   const id = asset.asset_id || asset.id;
-  if (isGone(id)) throw new BridgeError('File not found in Nextcloud', 404, false);
-  const res = await fetch(await bridgeUrl('content', { id }));
-  if (res.status === 404) { markGone(id); throw new BridgeError('File not found in Nextcloud', 404, false); }
-  if (!res.ok) throw new BridgeError('Download failed', res.status, false);
+  if (isGone(id)) throw new VaultError('File not found in Nextcloud', 404);
+  const res = await fetch(await vaultUrl('content', { id }));
+  if (res.status === 404) { markGone(id); throw new VaultError('File not found in Nextcloud', 404); }
+  if (!res.ok) throw new VaultError('Download failed', res.status);
   return res.blob();
 }
 /**
@@ -158,10 +87,10 @@ export async function fetchAssetBlob(asset) {
  */
 export async function fetchAssetWithHeader(asset, onHead) {
   const id = asset.asset_id || asset.id;
-  if (isGone(id)) throw new BridgeError('File not found in Nextcloud', 404, false);
-  const res = await fetch(await bridgeUrl('content', { id }));
-  if (res.status === 404) { markGone(id); throw new BridgeError('File not found in Nextcloud', 404, false); }
-  if (!res.ok) throw new BridgeError('Download failed', res.status, false);
+  if (isGone(id)) throw new VaultError('File not found in Nextcloud', 404);
+  const res = await fetch(await vaultUrl('content', { id }));
+  if (res.status === 404) { markGone(id); throw new VaultError('File not found in Nextcloud', 404); }
+  if (!res.ok) throw new VaultError('Download failed', res.status);
   if (!res.body?.getReader) { const blob = await res.blob(); onHead(readHeader(await blob.slice(0, 262144).arrayBuffer())); return blob; }
   const reader = res.body.getReader();
   const parts = [];
@@ -316,13 +245,4 @@ export function fmtDateTime(value) {
   if (Number.isNaN(d.getTime())) return '—';
   const h = d.getHours(), h12 = h % 12 === 0 ? 12 : h % 12;
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${h12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
-}
-
-// ── CSV (used only when Printshop has no export route) ─────────────────────
-const csvCell = v => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-export function rowsToCsv(rows) {
-  const head = ['Date Created', 'Lead / Customer', 'Artwork ID', 'Lifecycle', 'File Name', 'File Type', 'Status', 'Version', 'QA Approved', 'Production Ready', 'Folder'];
-  const lines = rows.map(a => [a.source_modified_at || a.created_at, a.entity_name, assetCode(a), a.lifecycle_code, a.file_name, fileTypeOf(a), a.status, a.version_no ? `V${a.version_no}` : '',
-    a.qa_approved ? 'Yes' : 'No', a.production_ready ? 'Yes' : 'No', a.folder]);
-  return '﻿' + [head, ...lines].map(r => r.map(csvCell).join(',')).join('\n');
 }
