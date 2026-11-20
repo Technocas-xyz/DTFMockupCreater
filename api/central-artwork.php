@@ -116,6 +116,76 @@ if ($action === 'thumb')    proxyVaultGet($backend, '/artworks/studio/thumb', ['
 if ($action === 'handoff')  proxyVaultGet($backend, '/artworks/studio/handoff');
 if ($action === 'pieces')   proxyVaultGet($backend, '/artworks/studio/vault/pieces'); // designs an upload can attach to
 
+// ── Vault screens (per-view list, references, edits) ────────────────────────
+// The Printshop side of these is specified in docs/vault-studio-endpoints.md.
+// Until a route exists there, Printshop's own 404 comes back unchanged and the
+// screen says the endpoint is missing; nothing is faked here.
+function vaultAssetId() {
+    $id = $_GET['id'] ?? '';
+    if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $id)) jsonError(400, 'A valid asset id is required');
+    return $id;
+}
+
+function proxyVaultJson($backend, $path, $method) {
+    $body = file_get_contents('php://input') ?: '{}';
+    if (json_decode($body) === null) jsonError(400, 'Request body must be JSON');
+    try {
+        $token = createVaultToken();
+    } catch (RuntimeException $e) {
+        jsonError(500, $e->getMessage());
+    }
+    $curl = curl_init($backend . $path . '?' . http_build_query(['token' => $token]));
+    curl_setopt_array($curl, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CUSTOMREQUEST => $method,
+        CURLOPT_POSTFIELDS => $body,
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 60,
+    ]);
+    $response = curl_exec($curl);
+    $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+    $error = curl_error($curl);
+    curl_close($curl);
+    if ($response === false) jsonError(502, 'PrintShop artwork service is unavailable', $error);
+    http_response_code($status ?: 502);
+    header('Content-Type: application/json');
+    header('Cache-Control: private, no-store');
+    echo $response;
+    exit;
+}
+
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+if ($action === 'view')       proxyVaultGet($backend, '/artworks/studio/vault/view');
+if ($action === 'stats')      proxyVaultGet($backend, '/artworks/studio/vault/stats');
+if ($action === 'references' && $method === 'GET') proxyVaultGet($backend, '/artworks/studio/vault/references');
+if ($action === 'detail')     proxyVaultGet($backend, '/artworks/studio/vault/assets/' . vaultAssetId(), ['id']);
+if ($action === 'links')      proxyVaultGet($backend, '/artworks/studio/vault/assets/' . vaultAssetId() . '/links', ['id']);
+if ($action === 'export') {
+    // CSV, not JSON: pass it through as a download.
+    $query = $_GET; unset($query['action']);
+    try { $query['token'] = createVaultToken(); } catch (RuntimeException $e) { jsonError(500, $e->getMessage()); }
+    $curl = curl_init($backend . '/artworks/studio/vault/export?' . http_build_query($query));
+    curl_setopt_array($curl, [CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_TIMEOUT => 120]);
+    $csv = curl_exec($curl);
+    $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+    $type = curl_getinfo($curl, CURLINFO_CONTENT_TYPE);
+    curl_close($curl);
+    if ($csv === false) jsonError(502, 'PrintShop artwork service is unavailable');
+    http_response_code($status ?: 502);
+    header('Content-Type: ' . ($type ?: 'text/csv; charset=utf-8'));
+    header('Cache-Control: private, no-store');
+    echo $csv;
+    exit;
+}
+if ($action === 'details' && $method === 'PUT')  proxyVaultJson($backend, '/artworks/studio/vault/assets/' . vaultAssetId() . '/details', 'PUT');
+if ($action === 'bulk' && $method === 'PATCH')   proxyVaultJson($backend, '/artworks/studio/vault/assets/bulk', 'PATCH');
+if ($action === 'final' && $method === 'POST')   proxyVaultJson($backend, '/artworks/studio/vault/final', 'POST');
+if ($action === 'move' && $method === 'POST')    proxyVaultJson($backend, '/artworks/studio/vault/assets/' . vaultAssetId() . '/move', 'POST');
+if ($action === 'ref_create' && $method === 'POST') proxyVaultJson($backend, '/artworks/studio/vault/references', 'POST');
+if ($action === 'ref_save' && $method === 'PUT')    proxyVaultJson($backend, '/artworks/studio/vault/references', 'PUT');
+if ($action === 'ref_move' && $method === 'POST')   proxyVaultJson($backend, '/artworks/studio/vault/references/' . vaultAssetId() . '/move', 'POST');
+
 // ── Upload to vault (new file) ──────────────────────────────────────────────
 // Forwards the file to PrintShop, which writes it into the selected customer's
 // Nextcloud folder — the type (REF/SRC → references, WRK → Artworks, FNL/FNLA →

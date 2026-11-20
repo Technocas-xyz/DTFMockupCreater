@@ -15,7 +15,7 @@ import UserManagement from './components/UserManagement';
 import GarmentTypes from './components/GarmentTypes';
 import BatchProcessor from './components/BatchProcessor';
 import MockupEngineV2 from './components/MockupEngineV2';
-import Vault from './components/Vault';
+import Vault from './components/vault/VaultScreen';
 import TaskManager from './components/TaskManager';
 import GangSheetCalculator from './components/GangSheetCalculator';
 import GangSheetOptimizer from './components/GangSheetOptimizer';

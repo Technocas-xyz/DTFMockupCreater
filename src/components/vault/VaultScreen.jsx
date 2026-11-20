@@ -1,0 +1,158 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Upload, X } from './icons';
+import { blobToDataUrl, bridgeUrl, getJson, listView, trashAssets } from './vaultKit';
+import { Toasts, refreshVault, toast, useLoad } from './vaultShared';
+import { FileView } from './FileView';
+import { GeneralView } from './GeneralView';
+import { ReferenceView } from './ReferenceView';
+// Printshop's shell styles load before the vault's own, so equal-specificity vault rules win, as they do there.
+import './vault-shell.css';
+import './vault-x.css';
+
+/**
+ * The Vault, rebuilt to Printshop's Artwork Vault (2026-11-20): one screen per view,
+ * the same data. Ported from Printshop's pages/ArtworkLibraryPage.tsx. What only the
+ * studio does (open a file in one of its tools, send files to Task Management, move
+ * them to Trash, upload into a customer's folder) is held here and handed to every view.
+ */
+const UPLOAD_TYPES = [
+  { code: 'REF', label: 'Reference' }, { code: 'SRC', label: 'Source (Original)' }, { code: 'WRK', label: 'Working File' },
+  { code: 'FNL', label: 'Final' }, { code: 'FNLA', label: 'Approved (Final)' },
+];
+// These inherit the design's code, so they must say which design they belong to.
+const ATTACH_TYPES = new Set(['WRK', 'FNL', 'FNLA']);
+
+function UploadDialog({ onClose }) {
+  const [customer, setCustomer] = useState('');
+  const [term, setTerm] = useState('');
+  const [type, setType] = useState('SRC');
+  const [files, setFiles] = useState([]);
+  const [attachTo, setAttachTo] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const input = useRef(null);
+  const facets = useLoad(() => getJson('facets', {}), []);
+  const customers = facets.data?.customers || [];
+  const needsAttach = ATTACH_TYPES.has(type);
+  const pieces = useLoad(() => getJson('pieces', { entity_key: customer }), [customer], Boolean(customer && needsAttach));
+  useEffect(() => { setAttachTo(''); }, [customer, type]);
+  const match = useMemo(() => customers.find(c => c.name === term || c.key === term), [customers, term]);
+  useEffect(() => { setCustomer(match?.key || ''); }, [match]);
+  const piece = (pieces.data?.rows || []).find(p => p.id === attachTo);
+  const ext = (files[0]?.name.split('.').pop() || 'png').toLowerCase();
+  const planned = needsAttach ? (piece ? `${piece.artwork_code}-${type}.${ext}` : '') : `AW-<code>-<next number>-${type}.${ext}`;
+
+  const send = async () => {
+    if (!customer) { setMessage('Pick the customer first'); return; }
+    if (needsAttach && !attachTo) { setMessage('Pick the design this file belongs to'); return; }
+    setBusy(true); setMessage('');
+    let ok = 0; const failures = [];
+    for (const file of files) {
+      try {
+        const form = new FormData();
+        form.append('file', file); form.append('entity_key', customer); form.append('lifecycle_code', type);
+        if (needsAttach) form.append('attach_to', attachTo);
+        const res = await fetch(await bridgeUrl('upload'), { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('auth_token') || ''}` }, body: form });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.message || body.detail || 'Upload failed');
+        ok += 1;
+      } catch (e) { failures.push(`${file.name}: ${e.message}`); }
+    }
+    setBusy(false);
+    refreshVault();
+    if (failures.length) { setMessage(`${ok} uploaded, ${failures.length} failed — ${failures[0]}`); return; }
+    toast.success(`${ok} file${ok === 1 ? '' : 's'} uploaded to Nextcloud`);
+    onClose();
+  };
+
+  return (
+    <div className="avx-modal" role="dialog" aria-label="Import files" onClick={onClose}>
+      <div className="avx-modal-box wide" onClick={e => e.stopPropagation()}>
+        <header><b>Import Files</b><button type="button" onClick={onClose} aria-label="Close"><X size={18} /></button></header>
+        <div className="avx-form">
+          <label>Customer
+            <input list="avx-up-customers" value={term} onChange={e => setTerm(e.target.value)} placeholder="Type the customer's name" autoFocus />
+            <datalist id="avx-up-customers">{customers.map(c => <option key={c.key} value={c.name}>{c.reference || ''}</option>)}</datalist>
+          </label>
+          <label>Type
+            <select value={type} onChange={e => setType(e.target.value)}>{UPLOAD_TYPES.map(t => <option key={t.code} value={t.code}>{t.label}</option>)}</select>
+          </label>
+          {needsAttach && <label>Belongs to design
+            <select value={attachTo} disabled={!customer || pieces.isLoading} onChange={e => setAttachTo(e.target.value)}>
+              <option value="">{!customer ? 'Pick the customer first' : pieces.isLoading ? 'Loading designs…' : (pieces.data?.rows || []).length ? 'Choose the design' : 'This customer has no designs yet'}</option>
+              {(pieces.data?.rows || []).map(p => <option key={p.id} value={p.id}>{`${p.artwork_code} · ${p.file_name}`}</option>)}
+            </select>
+          </label>}
+          <input ref={input} type="file" multiple hidden onChange={e => { setFiles(f => [...f, ...Array.from(e.target.files || [])]); e.target.value = ''; }} />
+          <button type="button" className="avx-btn" onClick={() => input.current?.click()}><Upload size={18} />Choose files</button>
+          {files.length > 0 && <ul className="avx-found">{files.map((f, i) => <li key={`${f.name}${i}`}><button type="button" onClick={() => setFiles(list => list.filter((_, j) => j !== i))} title="Remove">{f.name}<small>remove</small></button></li>)}</ul>}
+          {planned && files.length > 0 && <p className="avx-modal-note">Saved as {planned}</p>}
+          {message && <p className="avx-modal-note err">{message}</p>}
+          <button type="button" className="avx-ref-save" onClick={send} disabled={busy || !files.length}>{busy ? 'Uploading…' : `Upload ${files.length || ''} file${files.length === 1 ? '' : 's'}`}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function VaultScreen({ onOpenAsset, onSendToTasks }) {
+  const [category, setCategory] = useState('');
+  const [seed, setSeed] = useState({ id: 0, search: '' });
+  const [uploading, setUploading] = useState(false);
+  const [trashing, setTrashing] = useState(false);
+  const go = (c, search) => { setCategory(c); if (search !== undefined) setSeed(s => ({ id: s.id + 1, search })); };
+
+  // Fetch the file under a token scoped to it, then hand it to the studio tool; the token lets the tool save back.
+  const openIn = async (asset, target) => {
+    if (!asset) return;
+    toast.success(`Opening ${asset.file_name || 'the file'} in ${target.label}…`);
+    try {
+      const handoff = await getJson('handoff', { id: asset.id });
+      if (!handoff?.token) throw new Error('Could not check out this artwork');
+      const res = await fetch(await bridgeUrl('content', { token: handoff.token }));
+      if (!res.ok) throw new Error('Artwork content could not be downloaded');
+      onOpenAsset(target.page, await blobToDataUrl(await res.blob()), { ...asset, studio_token: handoff.token, file_name: handoff.file_name || asset.file_name });
+    } catch (e) { toast.error(e.message || 'This artwork could not be opened'); }
+  };
+  const studio = {
+    openIn,
+    setUploading,
+    trashing,
+    // Called by a view with its own ticked rows bound in (vaultShared CommandBar / StudioPicked / RowMenu).
+    sendToTasks(list) { const files = list || this.selection || []; if (files.length) { onSendToTasks(files); this.onDone?.(); } },
+    async trash(list) {
+      const n = list.length;
+      if (!n || !window.confirm(`Move ${n} file${n === 1 ? '' : 's'} to Trash?\n\nThey will be removed from the Vault and from Leads 2.0, and filed in Nextcloud under Trash/<customer>/<month>. This can be undone from Nextcloud.`)) return;
+      setTrashing(true);
+      try {
+        const r = await trashAssets(list.map(a => a.id));
+        if (r?.failed_count) toast.error(`${r.failed_count} file${r.failed_count === 1 ? '' : 's'} could not be moved to Trash`);
+        else toast.success(`${r?.trashed_count ?? n} moved to Trash`);
+        this.onDone?.(); refreshVault();
+      } catch (e) { toast.error(e.message || 'Files could not be moved to Trash'); } finally { setTrashing(false); }
+    },
+  };
+
+  // "View AI-Gen Artwork" on a reference: the working files, else the finals, of the same artwork (or customer).
+  const viewArtwork = async r => {
+    const term = r.artwork_code || r.entity_name || '';
+    if (!term) { toast.error('This reference has no customer or artwork yet'); return; }
+    for (const view of ['wrk', 'fnl']) {
+      const total = await listView({ category: view, search: term, page: 1, limit: 10 }).then(x => Number(x.total || 0)).catch(() => 0);
+      if (total > 0) { go(view, term); return; }
+    }
+    toast.error(`No AI-Gen artwork for ${term} yet`);
+  };
+
+  let screen;
+  if (category === 'reference') screen = <ReferenceView category={category} onCategory={go} onViewArtwork={viewArtwork} studio={studio} />;
+  else if (category) screen = <FileView key={category} view={category} category={category} onCategory={go} seed={seed} studio={studio} />;
+  else screen = <GeneralView category={category} onCategory={go} seed={seed} studio={studio} />;
+  return (
+    <div className="avx-page">
+      {screen}
+      {uploading && <UploadDialog onClose={() => setUploading(false)} />}
+      <Toasts />
+    </div>
+  );
+}
