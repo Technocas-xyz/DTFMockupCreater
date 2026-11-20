@@ -399,8 +399,13 @@ function vault_full_scan() {
         $res = vault_request('PROPFIND', vault_dav_url($root) . '/', vault_propfind_body(), ['Depth: infinity', 'Content-Type: application/xml'], 900, $fh);
         fclose($fh);
         if ($res['status'] !== 207) { @unlink($tmp); throw new RuntimeException("Nextcloud scan of $root failed ({$res['status']})"); }
-        $db->beginTransaction();
-        $count += vault_each_response($tmp, function ($f) use ($scan) { vault_upsert($f, $scan, true); }, true);
+        // Committed every 300 files: one transaction over the whole walk held the index's
+        // write lock for minutes, and the screens' own small writes timed out meanwhile.
+        $db->beginTransaction(); $batch = 0;
+        $count += vault_each_response($tmp, function ($f) use ($scan, $db, &$batch) {
+            vault_upsert($f, $scan, true);
+            if (++$batch % 300 === 0) { $db->commit(); $db->beginTransaction(); }
+        }, true);
         $db->commit();
         @unlink($tmp);
     }

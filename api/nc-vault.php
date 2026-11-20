@@ -114,7 +114,9 @@ function list_rows(array $q, $default = 10) {
     $s->execute(array_merge($args, [$limit, ($page - 1) * $limit]));
     $rows = $s->fetchAll();
     // Resolution and transparency are read from the listed files' own headers, once each.
-    if (vault_fill_headers($rows)) { $s->execute(array_merge($args, [$limit, ($page - 1) * $limit])); $rows = $s->fetchAll(); }
+    // Optional: a busy index (the sync writing) must never fail the list itself.
+    try { $filled = vault_fill_headers($rows); } catch (Throwable $e) { error_log('vault: header fill skipped: ' . $e->getMessage()); $filled = 0; }
+    if ($filled) { $s->execute(array_merge($args, [$limit, ($page - 1) * $limit])); $rows = $s->fetchAll(); }
     return [$rows, (int)$total->fetchColumn(), $page, $limit];
 }
 /** A file for thumb/content: the vault's own, or one the folder view listed (documents and the like). */
@@ -227,7 +229,9 @@ switch ($action) {
     }
     case 'detail': {
         $r = file_row($_GET['id'] ?? 0);
-        if (!$r['head_checked']) { vault_fill_headers([$r], 1); $r = file_row($r['fileid']); }
+        if (!$r['head_checked']) {
+            try { vault_fill_headers([$r], 1); $r = file_row($r['fileid']); } catch (Throwable $e) { error_log('vault: header fill skipped: ' . $e->getMessage()); }
+        }
         out(row_out($r));
     }
     case 'tree': {
@@ -542,5 +546,6 @@ switch ($action) {
         out('Unknown action', 404);
 }
 } catch (Throwable $e) {
+    error_log("vault: action $action failed: " . get_class($e) . ': ' . $e->getMessage());
     out($e->getMessage() ?: 'The vault could not do that', 502);
 }

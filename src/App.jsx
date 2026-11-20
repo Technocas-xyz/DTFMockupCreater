@@ -207,7 +207,10 @@ function App() {
   }, [artwork, artworkDimensions, artworkPosition, lockProportion, multiLayerEnabled, activeLayerId]);
 
   useEffect(() => {
-    const handoff = new URLSearchParams(window.location.search).get('artwork');
+    const handoffParams = new URLSearchParams(window.location.search);
+    const handoff = handoffParams.get('artwork');
+    // The CRM's Customer Vault can ask for the gang sheet builder or the mockup page (?page=…).
+    const handoffPage = ['bgremover', 'mockupv2', 'gangsheet'].includes(handoffParams.get('page')) ? handoffParams.get('page') : 'bgremover';
     if (!handoff) return;
     let active = true;
     detectApiBase().then(async (apiBase) => {
@@ -219,7 +222,7 @@ function App() {
       setStudioFileName(meta.data?.file_name || 'artwork.png');
       setArtwork(dataUrl);
       setArtworkFile(new File([content], meta.data?.file_name || 'artwork.png', { type: content.type || 'image/png' }));
-      setCurrentPage('bgremover');
+      setCurrentPage(handoffPage);
     }).catch(() => { if (active) setStudioMessage('Artwork handoff could not be loaded'); });
     return () => { active = false; };
   }, []);
