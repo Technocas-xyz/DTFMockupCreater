@@ -145,7 +145,9 @@ export function VaultPanel({ asset: given, variant = 'general', studio, onClose,
   };
   const fullscreen = () => { stage.current?.requestFullscreen?.().catch(() => toast.error('Full screen is not available')); };
 
-  const w = asset.width_px || head.width || dims?.w, h = asset.height_px || head.height || dims?.h;
+  // The shown image's own size counts only once it is the file itself, never the 700 px preview (as in Printshop).
+  const loaded = full.data && dims ? dims : null;
+  const w = asset.width_px || head.width || loaded?.w, h = asset.height_px || head.height || loaded?.h;
   const pixels = w && h ? `${w} × ${h} px` : '';
   const dpi = asset.dpi || head.dpi || null;
   const dpiText = dpi ? `${dpi} DPI` : '';
