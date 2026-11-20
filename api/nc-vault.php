@@ -5,6 +5,7 @@
  * screens did not change shape.
  *
  *  GET  view, stats, facets, revision, references, detail, links, export
+ *  GET  tree    — one customer's Nextcloud folders and files, read live (CRM lead panel)
  *  GET  thumb (Nextcloud preview, cached), content (the file), head (header facts)
  *  GET  ps_ids  — the Printshop asset id of a file, only for the two flows that
  *               still go through Printshop: the Artwork Editor's save-back and
@@ -116,6 +117,16 @@ function list_rows(array $q, $default = 10) {
     if (vault_fill_headers($rows)) { $s->execute(array_merge($args, [$limit, ($page - 1) * $limit])); $rows = $s->fetchAll(); }
     return [$rows, (int)$total->fetchColumn(), $page, $limit];
 }
+/** A file for thumb/content: the vault's own, or one the folder view listed (documents and the like). */
+function any_row($id) {
+    $s = vault_db()->prepare('SELECT * FROM files WHERE fileid=?');
+    $s->execute([(int)$id]);
+    if ($r = $s->fetch()) return $r;
+    $s = vault_db()->prepare('SELECT * FROM other_files WHERE fileid=?');
+    $s->execute([(int)$id]);
+    if ($r = $s->fetch()) return $r + ['is_thumb' => 0, 'lifecycle' => null, 'other' => true];
+    out('This file is no longer in the vault', 404);
+}
 function file_row($id) {
     $s = vault_db()->prepare('SELECT * FROM files WHERE fileid=?');
     $s->execute([(int)$id]);
@@ -219,6 +230,75 @@ switch ($action) {
         if (!$r['head_checked']) { vault_fill_headers([$r], 1); $r = file_row($r['fileid']); }
         out(row_out($r));
     }
+    case 'tree': {
+        // One customer's own Nextcloud folders, read live, every folder and file in
+        // them (the CRM lead panel's Vault). `folder` is the Leads 2.0 folder the CRM
+        // keeps for the customer; `name` finds the PO folder (named by the person)
+        // and, when the CRM has no folder, Leads 2.0 folders of that name.
+        $folder = trim((string)($_GET['folder'] ?? ''));
+        $name = trim((string)($_GET['name'] ?? ''));
+        $ok = fn($s) => $s !== '' && $s !== '.' && $s !== '..' && strpbrk($s, "/\\\0") === false && mb_strlen($s) <= 200;
+        if (!$ok($folder) && !$ok($name)) out('Give the customer folder or name', 400);
+        $db = vault_db();
+        $bases = [];
+        if ($ok($folder)) $bases["Leads 2.0/$folder"] = 'folder';
+        if ($ok($name)) {
+            $s = $db->prepare("SELECT DISTINCT customer_folder FROM files WHERE root='PO' AND lower(customer_folder)=lower(?)");
+            $s->execute([$name]);
+            foreach ($s->fetchAll(PDO::FETCH_COLUMN) as $f) $bases["PO/$f"] = 'name';
+        }
+        $scan = (int)vault_meta('scan_id');
+        $read = function ($base) use ($db, $scan) {
+            $res = vault_request('PROPFIND', vault_dav_url($base) . '/', vault_propfind_body(), ['Depth: infinity', 'Content-Type: application/xml'], 90);
+            if ($res['status'] === 404) return null;
+            if ($res['status'] !== 207) out("Nextcloud did not answer for $base ({$res['status']})", 502);
+            $dirs = []; $ids = []; $files = [];
+            $other = $db->prepare('INSERT INTO other_files (fileid, path, file_name, ext, mime, size, etag, modified, width, height, seen_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(fileid) DO UPDATE SET path=excluded.path, file_name=excluded.file_name, ext=excluded.ext, mime=excluded.mime, size=excluded.size,
+                etag=excluded.etag, modified=excluded.modified, width=excluded.width, height=excluded.height, seen_at=excluded.seen_at');
+            $db->beginTransaction();
+            vault_each_response((string)$res['body'], function ($f) use (&$dirs, &$ids, &$files, $base, $scan, $other) {
+                $rel = ltrim(substr($f['path'], strlen($base)), '/');
+                if (!empty($f['dir'])) { if ($rel !== '') $dirs[] = $rel; return; }
+                if (vault_record($f)) { vault_upsert($f, $scan, true); $ids[] = (int)$f['fileid']; return; }   // what Nextcloud has now, in the index too
+                // Not a vault file (documents, invoices, quotes): listed, previewed and downloadable, nothing more.
+                $name = basename($f['path']); $parts = explode('/', $f['path']);
+                $other->execute([(int)$f['fileid'], $f['path'], $name, strtolower(pathinfo($name, PATHINFO_EXTENSION)), $f['mime'], (int)$f['size'],
+                    trim((string)$f['etag'], '"'), (int)$f['modified'], $f['width'], $f['height'], time()]);
+                $files[] = ['id' => (string)$f['fileid'], 'file_name' => $name, 'path' => $f['path'], 'folder' => vault_folder($f['path']), 'root' => $parts[0],
+                    'entity_key' => $parts[1] ?? '', 'entity_name' => vault_entity_name($parts[1] ?? ''), 'lifecycle_code' => null, 'asset_type' => 'document',
+                    'status' => null, 'mime_type' => $f['mime'], 'file_size_bytes' => (int)$f['size'], 'source_modified_at' => iso($f['modified']),
+                    'created_at' => iso($f['modified']), 'preview_key' => trim((string)$f['etag'], '"'), 'width_px' => $f['width'], 'height_px' => $f['height'],
+                    'kind' => 'other', 'source' => 'nextcloud', 'rel' => $rel, 'is_thumb' => false, 'other' => true];
+            }, false, true);
+            $db->commit();
+            foreach (array_chunk($ids, 400) as $chunk) {
+                $s = $db->prepare('SELECT * FROM files WHERE fileid IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')');
+                $s->execute($chunk);
+                foreach ($s->fetchAll() as $r) $files[] = row_out($r) + ['rel' => ltrim(substr($r['path'], strlen($base)), '/'), 'is_thumb' => (int)$r['is_thumb'] === 1];
+            }
+            sort($dirs, SORT_NATURAL | SORT_FLAG_CASE);
+            return ['folders' => $dirs, 'files' => $files];
+        };
+        $out = [];
+        foreach ($bases as $base => $how) {
+            $t = $read($base);
+            if ($t === null) continue;
+            [$root, $key] = explode('/', $base, 2);
+            $out[] = ['root' => $root, 'base' => $base, 'key' => $key, 'matched_by' => $how] + $t;
+        }
+        // No Leads 2.0 folder under the CRM's name for it: the person's own folders, by name.
+        if ($ok($name) && !array_filter($out, fn($b) => $b['root'] === 'Leads 2.0')) {
+            $s = $db->prepare("SELECT DISTINCT customer_folder FROM files WHERE root='Leads 2.0' AND lower(entity_name)=lower(?) LIMIT 5");
+            $s->execute([preg_replace('/\s+/', ' ', $name)]);
+            foreach ($s->fetchAll(PDO::FETCH_COLUMN) as $f) {
+                if (isset($bases["Leads 2.0/$f"])) continue;
+                if ($t = $read("Leads 2.0/$f")) $out[] = ['root' => 'Leads 2.0', 'base' => "Leads 2.0/$f", 'key' => $f, 'matched_by' => 'name'] + $t;
+            }
+        }
+        usort($out, fn($a, $b) => strcmp($a['root'], $b['root']));   // Leads 2.0 before PO
+        out(['bases' => $out, 'nextcloud' => rtrim(vault_config()['url'] ?? '', '/')]);
+    }
     case 'links': {
         $r = file_row($_GET['id'] ?? 0);
         $pick = function (array $lcs) use ($r) {
@@ -237,7 +317,7 @@ switch ($action) {
         out(row_out(file_row($r['fileid'])));
     }
     case 'thumb': {
-        $r = file_row($_GET['id'] ?? 0);
+        $r = any_row($_GET['id'] ?? 0);
         $w = max(16, min(1024, (int)($_GET['w'] ?? 320))); $h = max(16, min(1024, (int)($_GET['h'] ?? 240)));
         $etag = '"' . $r['fileid'] . '-' . $r['etag'] . "-{$w}x{$h}\"";
         header('ETag: ' . $etag);
@@ -262,7 +342,7 @@ switch ($action) {
         exit;
     }
     case 'content': {
-        $r = file_row($_GET['id'] ?? 0);
+        $r = any_row($_GET['id'] ?? 0);
         // Streamed through as it arrives, so the first bytes (the header) reach the browser at once.
         $cfg = vault_config();
         $c = curl_init(vault_dav_url($r['path']));
@@ -286,7 +366,10 @@ switch ($action) {
         $code = curl_getinfo($c, CURLINFO_RESPONSE_CODE);
         curl_close($c);
         if (!$started) {
-            if ($code === 404) { vault_db()->prepare('DELETE FROM files WHERE fileid=?')->execute([$r['fileid']]); vault_bump(); out('File not found in Nextcloud', 404); }
+            if ($code === 404) {
+                vault_db()->prepare('DELETE FROM ' . (empty($r['other']) ? 'files' : 'other_files') . ' WHERE fileid=?')->execute([$r['fileid']]);
+                vault_bump(); out('File not found in Nextcloud', 404);
+            }
             out('Nextcloud did not send the file', 502);
         }
         exit;

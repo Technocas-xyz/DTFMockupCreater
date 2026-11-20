@@ -64,6 +64,10 @@ function vault_db() {
     $db->exec('CREATE INDEX IF NOT EXISTS files_customer ON files(customer_folder)');
     $db->exec('CREATE INDEX IF NOT EXISTS files_lifecycle ON files(lifecycle)');
     $db->exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
+    // Files the vault does not classify (documents, invoices, quotes folders) but a
+    // customer's folder view still lists: kept apart so no vault count changes.
+    $db->exec('CREATE TABLE IF NOT EXISTS other_files (fileid INTEGER PRIMARY KEY, path TEXT NOT NULL, file_name TEXT, ext TEXT, mime TEXT,
+        size INTEGER DEFAULT 0, etag TEXT, modified INTEGER DEFAULT 0, width INTEGER, height INTEGER, seen_at INTEGER)');
     return $db;
 }
 function vault_meta($k, $v = null) {
@@ -189,10 +193,10 @@ function vault_propfind_body() {
 
 /**
  * Reads a multistatus document (a string or a file) one <d:response> at a time and
- * calls $each with the file's facts. Folders are skipped. The href's user segment
+ * calls $each with the file's facts. Folders are skipped unless $withDirs. The href's user segment
  * is dropped (PROPFIND names the e-mail, SEARCH the user id).
  */
-function vault_each_response($source, callable $each, $isFile = false) {
+function vault_each_response($source, callable $each, $isFile = false, $withDirs = false) {
     $r = new XMLReader();
     $ok = $isFile ? $r->open($source) : $r->XML($source);
     if (!$ok) return 0;
@@ -207,9 +211,13 @@ function vault_each_response($source, callable $each, $isFile = false) {
         $node->registerXPathNamespace('dk', DK_NS);
         $ok200 = '//d:propstat[contains(d:status,"200")]/d:prop/';
         $one = function ($q) use ($node, $ok200) { $x = $node->xpath($ok200 . $q); return $x ? (string)$x[0] : null; };
-        if ($node->xpath($ok200 . 'd:resourcetype/d:collection')) continue;
         $href = rawurldecode((string)($node->xpath('d:href')[0] ?? ''));
         $path = preg_replace('#^.*?/remote\.php/dav/files/[^/]+/#', '', $href);
+        if ($node->xpath($ok200 . 'd:resourcetype/d:collection')) {
+            // Folders only when asked (a customer's folder tree); the index holds files.
+            if ($withDirs && trim($path, '/') !== '') { $lm = $one('d:getlastmodified'); $each(['dir' => true, 'path' => rtrim($path, '/'), 'modified' => $lm ? strtotime($lm) : 0]); }
+            continue;
+        }
         if ($path === '' || substr($path, -1) === '/') continue;
         $w = $node->xpath($ok200 . 'nc:metadata-photos-size/width') ?: $node->xpath($ok200 . 'nc:metadata-photos-size/*[local-name()="width"]');
         $h = $node->xpath($ok200 . 'nc:metadata-photos-size/height') ?: $node->xpath($ok200 . 'nc:metadata-photos-size/*[local-name()="height"]');
