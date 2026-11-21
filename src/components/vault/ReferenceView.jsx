@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, ChevronDown, ChevronUp, Images, Plus, RefreshCw, SlidersHorizontal, X } from './icons';
 import { REF_TYPE_LABEL, createReference, dayShift, downloadAsset, fmtDateTime, getJson, listReferences, refKey, shopNow, shownDate, toIsoDate, viewStats } from './vaultKit';
-import { CategoryCards, CategoryTabs, CommandBar, Pager, Thumb, cn, refreshVault, saveCsv, toast, useLoad, useVaultLive } from './vaultShared';
+import { CategoryCards, CategoryTabs, CommandBar, EntityPicker, Pager, Thumb, cn, refreshVault, saveCsv, toast, useLoad, useVaultLive } from './vaultShared';
 import { ReferencePanel } from './ReferencePanel';
 
 /** Reference, ported from Printshop's ReferenceView.tsx: reference files, and briefs that are only words. */
@@ -127,7 +127,7 @@ export function ReferenceView({ category, onCategory, onViewArtwork, studio }) {
             <option value="">All Order Types</option><option value="dtf">DTF Transfers</option><option value="apparel">Custom Apparel</option><option value="gangsheet">Gangsheet</option></select><ChevronDown size={15} /></span></label>
           <label><span>Status</span><span className="avx-sel"><select value={status} onChange={e => { setStatus(e.target.value); setPage(1); }} aria-label="Status">
             <option value="">All Statuses</option>{STATUSES.map(s => <option key={s}>{s}</option>)}</select><ChevronDown size={15} /></span></label>
-          <label><span>Lead / Customer</span><input className="avx-in boxed" value={entity} onChange={e => { setEntity(e.target.value); setPage(1); }} placeholder="All leads & customers" /></label>
+          <div className="avx-field"><span>Lead / Customer</span><EntityPicker boxed filters={{ category: 'reference', search: q || undefined, from: range.from, to: range.to }} value={entity} onChange={v => { setEntity(v); setPage(1); }} /></div>
           <label><span>Reference Type</span><span className="avx-sel"><select value={refType} onChange={e => { setRefType(e.target.value); setPage(1); }} aria-label="Reference type">
             <option value="">All types</option>{TYPES.map(t => <option key={t} value={t}>{REF_TYPE_LABEL[t]}</option>)}</select><ChevronDown size={15} /></span></label>
           <button type="button" className={cn('avx-link', more && 'on')} onClick={() => setMore(v => !v)} aria-expanded={more}><SlidersHorizontal size={17} />More Filters</button>

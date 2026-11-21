@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Archive, Check, ChevronDown, Images, RefreshCw, SlidersHorizontal } from './icons';
-import { assetCode, extOf, fileTypeOf, fmtDateTime, listView, orderTypeLabel, shopNow, statusLabel, statusTone, statusValue, toIsoDate, viewStats } from './vaultKit';
+import { Archive, Calendar, Check, ChevronDown, Images, RefreshCw, SlidersHorizontal } from './icons';
+import { assetCode, extOf, fileTypeOf, fmtDateTime, listView, orderTypeLabel, shopNow, shownDate, statusLabel, statusTone, statusValue, toIsoDate, viewStats } from './vaultKit';
 import {
-  CategoryCards, CategoryTabs, CommandBar, FacetFilters, Pager, RowMenu, StudioPicked, Thumb, bulkChange, cn, saveCsv, useLoad, useVaultLive,
+  CategoryCards, CategoryTabs, CommandBar, EntityPicker, FacetFilters, Pager, RowMenu, StudioPicked, Thumb, bulkChange, cn, saveCsv, useLoad, useVaultLive,
 } from './vaultShared';
 import { VaultPanel } from './VaultPanel';
 
@@ -73,8 +73,15 @@ export function GeneralView({ category, onCategory, seed, studio }) {
         <CommandBar search={search} onSearch={setSearch} connected={connected} watching={cursor?.watching} studio={viewStudio}
           target={ticked[0] || shownActive} exportCsv={() => saveCsv(params)} />
 
-        <div className="avx-periods" role="tablist" aria-label="Period">
-          {PERIODS.map(p => <button key={p} type="button" role="tab" aria-selected={period === p} className={period === p ? 'on' : ''} onClick={() => applyPeriod(p)}>{p}</button>)}
+        <div className="avx-periods-row">
+          <div className="avx-periods" role="tablist" aria-label="Period">
+            {PERIODS.map(p => <button key={p} type="button" role="tab" aria-selected={period === p} className={period === p ? 'on' : ''} onClick={() => applyPeriod(p)}>{p}</button>)}
+          </div>
+          {/* From / To on show (owner, 22 Nov 2026): pick a span and every list, count and the customer dropdown follow it. */}
+          <div className="avx-dates">
+            <label className="avx-datein"><b>From</b><span><Calendar size={16} /><input type="date" value={from} max={to || undefined} onChange={e => { setFrom(e.target.value); setPeriod('Custom'); setPage(1); }} aria-label="From" /><em>{from ? shownDate(from) : 'Any date'}</em></span></label>
+            <label className="avx-datein"><b>To</b><span><Calendar size={16} /><input type="date" value={to} min={from || undefined} onChange={e => { setTo(e.target.value); setPeriod('Custom'); setPage(1); }} aria-label="To" /><em>{to ? shownDate(to) : 'Any date'}</em></span></label>
+          </div>
         </div>
 
         <CategoryCards stats={stats.data || {}} category={category} onPick={pick} layout="grid" />
@@ -84,14 +91,12 @@ export function GeneralView({ category, onCategory, seed, studio }) {
             <option value="">All Order Types</option><option value="dtf">DTF Transfers</option><option value="apparel">Custom Apparel</option><option value="gangsheet">Gangsheet</option></select><ChevronDown size={15} /></span></label>
           <label><span>STATUS</span><span className="avx-sel"><select value={status} onChange={e => { setStatus(e.target.value); setPage(1); }} aria-label="Status">
             <option value="">All Statuses</option>{STATUSES.map(s => <option key={s}>{s}</option>)}</select><ChevronDown size={15} /></span></label>
-          <label><span>LEAD / CUSTOMER</span><input className="avx-in" value={entity} onChange={e => { setEntity(e.target.value); setPage(1); }} placeholder="All leads & customers" /></label>
+          <div className="avx-field"><span>LEAD / CUSTOMER</span><EntityPicker filters={{ ...filters, entity_search: undefined, entity_key: undefined, folder: undefined, category: category || undefined }} value={entity} onChange={v => { setEntity(v); setPage(1); }} /></div>
           <button type="button" className={cn('avx-link', more && 'on')} aria-expanded={more} onClick={() => setMore(v => !v)}><SlidersHorizontal size={17} />More Filters</button>
           <button type="button" className="avx-link" onClick={clear}><RefreshCw size={16} />Clear Filters</button>
         </div>
         {more && <div className="avx-more">
           <FacetFilters filters={{ category: category || undefined }} customer={customer} folder={folder} onCustomer={k => { setCustomer(k); setFolder(''); setPage(1); }} onFolder={f => { setFolder(f); setPage(1); }} />
-          <label><span>Date from</span><input className="avx-in" type="date" value={from} onChange={e => { setFrom(e.target.value); setPage(1); }} /></label>
-          <label><span>Date to</span><input className="avx-in" type="date" value={to} onChange={e => { setTo(e.target.value); setPage(1); }} /></label>
           <label><span>QA approved</span><span className="avx-sel"><select value={qa} onChange={e => { setQa(e.target.value); setPage(1); }}><option value="">All</option><option value="yes">Yes</option><option value="no">No</option></select><ChevronDown size={15} /></span></label>
           <label><span>Production ready</span><span className="avx-sel"><select value={ready} onChange={e => { setReady(e.target.value); setPage(1); }}><option value="">All</option><option value="yes">Yes</option><option value="no">No</option></select><ChevronDown size={15} /></span></label>
         </div>}

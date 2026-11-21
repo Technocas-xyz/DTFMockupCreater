@@ -225,6 +225,54 @@ function usePopover() {
   return { open, setOpen, box };
 }
 
+/**
+ * Lead / Customer as a dropdown (owner, 22 Nov 2026): every name once, the customer with the newest
+ * file first, and only customers that have files under the other filters (dates, view) — so picking
+ * a date range first narrows this list to the folders worked on in those days. Type to search.
+ * `value` is the chosen name; it filters through entity_search.
+ */
+export function EntityPicker({ filters, value, onChange, boxed }) {
+  const { open, setOpen, box } = usePopover();
+  const [term, setTerm] = useState('');
+  const { data, isLoading } = useLoad(() => getJson('facets', filters), [JSON.stringify(filters)]);
+  const people = React.useMemo(() => {
+    const byName = new Map();
+    for (const c of data?.customers || []) {
+      const name = String(c.name || '').trim();
+      if (!name) continue;
+      const k = name.toLowerCase();
+      const last = c.last_at || '';
+      const cur = byName.get(k);
+      if (!cur) byName.set(k, { name, files: Number(c.files) || 0, last });
+      else { cur.files += Number(c.files) || 0; if (last > cur.last) cur.last = last; }
+    }
+    return [...byName.values()].sort((a, b) => (b.last || '').localeCompare(a.last || '') || a.name.localeCompare(b.name));
+  }, [data]);
+  const t = term.trim().toLowerCase();
+  const shown = t ? people.filter(p => p.name.toLowerCase().includes(t)) : people;
+  const pick = v => { onChange(v); setOpen(false); setTerm(''); };
+  const day = iso => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
+  return (
+    <div className={cn('avx-picker', boxed && 'boxed')} ref={box}>
+      <button type="button" className={cn('avx-picker-btn', value && 'set')} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+        <span>{value || `All leads & customers${people.length ? ` (${people.length})` : ''}`}</span><ChevronDown size={15} />
+      </button>
+      {open && <div className="avx-pop avx-picker-pop" role="listbox">
+        <label className="avx-picker-search"><Search size={16} /><input autoFocus value={term} onChange={e => setTerm(e.target.value)} placeholder="Search a name…" aria-label="Search leads and customers" /></label>
+        <div className="avx-picker-list">
+          <button type="button" role="option" aria-selected={!value} className={cn(!value && 'on')} onClick={() => pick('')}><b>All leads & customers</b></button>
+          {isLoading && !people.length && <p className="avx-picker-note">Loading…</p>}
+          {!isLoading && !shown.length && <p className="avx-picker-note">{t ? 'No name matches' : 'No customers in these dates'}</p>}
+          {shown.slice(0, 300).map(p => (
+            <button key={p.name} type="button" role="option" aria-selected={value === p.name} className={cn(value === p.name && 'on')} onClick={() => pick(p.name)}>
+              <b>{p.name}</b><small>{`${p.files} file${p.files === 1 ? '' : 's'}${p.last ? ` · ${day(p.last)}` : ''}`}</small>
+            </button>))}
+        </div>
+      </div>}
+    </div>
+  );
+}
+
 /** Search, live state, Export to and Import Files. "Export to" here is the studio's own tools. */
 export function CommandBar({ search, onSearch, connected, watching, studio, target, exportCsv }) {
   const { open, setOpen, box } = usePopover();

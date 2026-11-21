@@ -5,7 +5,7 @@ import {
   statusTone, statusValue, titleOf, toIsoDate, dayShift, viewStats,
 } from './vaultKit';
 import {
-  CategoryCards, CategoryTabs, CommandBar, FacetFilters, Pager, RowMenu, StudioPicked, Thumb, cn, refreshVault, saveCsv, toast, useLoad, useVaultLive,
+  CategoryCards, CategoryTabs, CommandBar, EntityPicker, FacetFilters, Pager, RowMenu, StudioPicked, Thumb, cn, refreshVault, saveCsv, toast, useLoad, useVaultLive,
 } from './vaultShared';
 import { VaultPanel } from './VaultPanel';
 
@@ -159,7 +159,7 @@ export function FileView({ view, category, onCategory, seed, studio }) {
         <CategoryTabs category={category} onPick={pick} />
 
         <div className="avx-filters">
-          <label><span>Lead / Customer</span><input className="avx-in boxed" value={entity} onChange={e => { setEntity(e.target.value); reset(); }} placeholder="All leads & customers" /></label>
+          <div className="avx-field"><span>Lead / Customer</span><EntityPicker boxed filters={{ ...filters, entity_search: undefined, entity_key: undefined, folder: undefined, category: view }} value={entity} onChange={v => { setEntity(v); reset(); }} /></div>
           <FacetFilters filters={{ category: view }} customer={customer} folder={folder} onCustomer={k => { setCustomer(k); setFolder(''); reset(); }} onFolder={f => { setFolder(f); reset(); }} />
           <label><span>{cfg.formatLabel}</span><span className="avx-sel"><select value={format} onChange={e => { setFormat(e.target.value); reset(); }} aria-label="Format">
             <option value="">All formats</option>{FORMATS.map(f => <option key={f} value={f}>{f.toUpperCase()}</option>)}</select><ChevronDown size={15} /></span></label>
