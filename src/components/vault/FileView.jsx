@@ -5,8 +5,7 @@ import {
   statusTone, statusValue, titleOf, toIsoDate, dayShift, viewStats,
 } from './vaultKit';
 import {
-  CategoryCards, CategoryTabs, CommandBar, EntityPicker, FacetFilters, Pager, RowMenu, StudioPicked, Thumb, cn, refreshVault, saveCsv, toast, useLoad, useVaultLive,
-} from './vaultShared';
+  CategoryCards, CategoryTabs, CommandBar, EntityPicker, FacetFilters, Pager, RowMenu, StudioPicked, Thumb, cn, refreshVault, saveCsv, toast, useLoad, useVaultLive, openPicker} from './vaultShared';
 import { VaultPanel } from './VaultPanel';
 
 /**
@@ -149,9 +148,9 @@ export function FileView({ view, category, onCategory, seed, studio }) {
               <option value="" disabled>Last N Days</option>{LAST_N.map(n => <option key={n} value={n}>Last {n} Days</option>)}</select><ChevronDown size={15} />
           </label>
           <button type="button" className={cn('avx-chip', mode === 'custom' && 'on')} onClick={() => { setMode('custom'); reset(); }}>Custom</button>
-          <label className="avx-datein"><b>From</b><span><Calendar size={16} /><input type="date" value={mode === 'custom' ? from : range.from || ''} disabled={mode !== 'custom'} max={to || undefined}
+          <label className="avx-datein"><b>From</b><span><Calendar size={16} /><input type="date" onClick={openPicker} value={mode === 'custom' ? from : range.from || ''} disabled={mode !== 'custom'} max={to || undefined}
             onChange={e => { setFrom(e.target.value); reset(); }} aria-label="From" /><em>{shownDate(mode === 'custom' ? from : range.from || '')}</em></span></label>
-          <label className="avx-datein"><b>To</b><span><Calendar size={16} /><input type="date" value={mode === 'custom' ? to : range.to || ''} disabled={mode !== 'custom'} min={from || undefined}
+          <label className="avx-datein"><b>To</b><span><Calendar size={16} /><input type="date" onClick={openPicker} value={mode === 'custom' ? to : range.to || ''} disabled={mode !== 'custom'} min={from || undefined}
             onChange={e => { setTo(e.target.value); reset(); }} aria-label="To" /><em>{shownDate(mode === 'custom' ? to : range.to || '')}</em></span></label>
         </div>
 

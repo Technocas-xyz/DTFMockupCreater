@@ -14,6 +14,9 @@ import {
  * Task Management, move to Trash) rides on the same menus.
  */
 export const cn = (...c) => c.filter(Boolean).join(' ');
+// The vault's date boxes are a real <input type="date"> laid invisibly over the label; Chrome only opens
+// its calendar from the (invisible) icon, so a click anywhere on the box opens it here (22 Nov 2026).
+export const openPicker = e => { try { e.currentTarget.showPicker?.(); } catch { /* not allowed here: typing still works */ } };
 
 export const CATS = [
   { key: '', label: 'All Assets', icon: FolderOpen, tone: 'blue' },

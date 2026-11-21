@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, ChevronDown, ChevronUp, Images, Plus, RefreshCw, SlidersHorizontal, X } from './icons';
 import { REF_TYPE_LABEL, createReference, dayShift, downloadAsset, fmtDateTime, getJson, listReferences, refKey, shopNow, shownDate, toIsoDate, viewStats } from './vaultKit';
-import { CategoryCards, CategoryTabs, CommandBar, EntityPicker, Pager, Thumb, cn, refreshVault, saveCsv, toast, useLoad, useVaultLive } from './vaultShared';
+import { CategoryCards, CategoryTabs, CommandBar, EntityPicker, Pager, Thumb, cn, refreshVault, saveCsv, toast, useLoad, useVaultLive, openPicker } from './vaultShared';
 import { ReferencePanel } from './ReferencePanel';
 
 /** Reference, ported from Printshop's ReferenceView.tsx: reference files, and briefs that are only words. */
@@ -113,9 +113,9 @@ export function ReferenceView({ category, onCategory, onViewArtwork, studio }) {
           <label className="avx-chip avx-chip-sel on-soft"><Calendar size={16} />
             <select value={span} onChange={e => { setSpan(e.target.value); setPage(1); }} aria-label="Date range">{SPANS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select><ChevronDown size={15} />
           </label>
-          <label className="avx-datein"><b>From</b><span><Calendar size={16} /><input type="date" value={span === 'custom' ? from : range.from || ''} disabled={span !== 'custom'} max={to || undefined}
+          <label className="avx-datein"><b>From</b><span><Calendar size={16} /><input type="date" onClick={openPicker} value={span === 'custom' ? from : range.from || ''} disabled={span !== 'custom'} max={to || undefined}
             onChange={e => { setFrom(e.target.value); setPage(1); }} aria-label="From" /><em>{span === 'all' ? 'Beginning' : shownDate(span === 'custom' ? from : range.from)}</em></span></label>
-          <label className="avx-datein"><b>To</b><span><Calendar size={16} /><input type="date" value={span === 'custom' ? to : range.to || ''} disabled={span !== 'custom'} min={from || undefined}
+          <label className="avx-datein"><b>To</b><span><Calendar size={16} /><input type="date" onClick={openPicker} value={span === 'custom' ? to : range.to || ''} disabled={span !== 'custom'} min={from || undefined}
             onChange={e => { setTo(e.target.value); setPage(1); }} aria-label="To" /><em>{shownDate(span === 'all' ? today : span === 'custom' ? to : range.to)}</em></span></label>
         </div>
 

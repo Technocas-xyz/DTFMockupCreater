@@ -2,8 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Archive, Calendar, Check, ChevronDown, Images, RefreshCw, SlidersHorizontal } from './icons';
 import { assetCode, extOf, fileTypeOf, fmtDateTime, listView, orderTypeLabel, shopNow, shownDate, statusLabel, statusTone, statusValue, toIsoDate, viewStats } from './vaultKit';
 import {
-  CategoryCards, CategoryTabs, CommandBar, EntityPicker, FacetFilters, Pager, RowMenu, StudioPicked, Thumb, bulkChange, cn, saveCsv, useLoad, useVaultLive,
-} from './vaultShared';
+  CategoryCards, CategoryTabs, CommandBar, EntityPicker, FacetFilters, Pager, RowMenu, StudioPicked, Thumb, bulkChange, cn, saveCsv, useLoad, useVaultLive, openPicker} from './vaultShared';
 import { VaultPanel } from './VaultPanel';
 
 /** All Assets, ported from Printshop's GeneralView.tsx. */
@@ -79,8 +78,8 @@ export function GeneralView({ category, onCategory, seed, studio }) {
           </div>
           {/* From / To on show (owner, 22 Nov 2026): pick a span and every list, count and the customer dropdown follow it. */}
           <div className="avx-dates">
-            <label className="avx-datein"><b>From</b><span><Calendar size={16} /><input type="date" value={from} max={to || undefined} onChange={e => { setFrom(e.target.value); setPeriod('Custom'); setPage(1); }} aria-label="From" /><em>{from ? shownDate(from) : 'Any date'}</em></span></label>
-            <label className="avx-datein"><b>To</b><span><Calendar size={16} /><input type="date" value={to} min={from || undefined} onChange={e => { setTo(e.target.value); setPeriod('Custom'); setPage(1); }} aria-label="To" /><em>{to ? shownDate(to) : 'Any date'}</em></span></label>
+            <label className="avx-datein"><b>From</b><span><Calendar size={16} /><input type="date" onClick={openPicker} value={from} max={to || undefined} onChange={e => { setFrom(e.target.value); setPeriod('Custom'); setPage(1); }} aria-label="From" /><em>{from ? shownDate(from) : 'Any date'}</em></span></label>
+            <label className="avx-datein"><b>To</b><span><Calendar size={16} /><input type="date" onClick={openPicker} value={to} min={from || undefined} onChange={e => { setTo(e.target.value); setPeriod('Custom'); setPage(1); }} aria-label="To" /><em>{to ? shownDate(to) : 'Any date'}</em></span></label>
           </div>
         </div>
 
