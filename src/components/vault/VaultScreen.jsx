@@ -21,11 +21,28 @@ const UPLOAD_TYPES = [
 ];
 // These inherit the design's code, so they must say which design they belong to.
 const ATTACH_TYPES = new Set(['WRK', 'FNL', 'FNLA']);
+// Where Printshop files each type (artwork-studio.service.js stageFolder/UPLOAD_KINDS).
+const TYPE_FOLDER = { REF: 'references', SRC: 'references', WRK: 'Artworks', FNL: 'final_files', FNLA: 'final_files' };
+const TYPE_NAME = { REF: 'Reference', SRC: 'Source', WRK: 'Working File', FNL: 'Final', FNLA: 'Approved Final' };
+/**
+ * Upload where the person is standing: the folder they filtered to decides the type
+ * (references / Artworks / final_files), else the view they are on (Reference, Source,
+ * Ai-Gen Wrk, Ai-Gen Fnl, PR Artworks). Printshop then names the file AW-<code>-<NNNN>-<TYPE>
+ * and puts it in that customer's folder. Views with no upload type (Mock-ups, Gangsheets,
+ * All Assets) start on Source, as before.
+ */
+export function uploadTypeFor(category, folder) {
+  const f = String(folder || '').toLowerCase();
+  if (f === 'artworks') return 'WRK';
+  if (f === 'final_files') return 'FNL';
+  if (f === 'references') return category === 'reference' ? 'REF' : category === 'source' ? 'SRC' : 'REF';
+  return { reference: 'REF', source: 'SRC', wrk: 'WRK', fnl: 'FNL', pr: 'FNLA' }[category] || 'SRC';
+}
 
-function UploadDialog({ onClose }) {
-  const [customer, setCustomer] = useState('');
-  const [term, setTerm] = useState('');
-  const [type, setType] = useState('SRC');
+function UploadDialog({ onClose, preset = {} }) {
+  const [customer, setCustomer] = useState(preset.customer || '');
+  const [term, setTerm] = useState(preset.customer || '');
+  const [type, setType] = useState(preset.type || 'SRC');
   const [files, setFiles] = useState([]);
   const [attachTo, setAttachTo] = useState('');
   const [busy, setBusy] = useState(false);
@@ -40,6 +57,8 @@ function UploadDialog({ onClose }) {
   useEffect(() => { setAttachTo(''); }, [customer, type]);
   const match = useMemo(() => customers.find(c => c.name === term || c.key === term), [customers, term]);
   useEffect(() => { setCustomer(match?.key || ''); }, [match]);
+  // A preset customer arrives as its folder key; show their name once the list is in.
+  useEffect(() => { if (preset.customer && term === preset.customer) { const c = customers.find(x => x.key === preset.customer); if (c) setTerm(c.name); } }, [customers.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const piece = (pieces.data?.rows || []).find(p => p.id === attachTo);
   const ext = (files[0]?.name.split('.').pop() || 'png').toLowerCase();
   const planned = needsAttach ? (piece ? `${piece.artwork_code}-${type}.${ext}` : '') : `AW-<code>-<next number>-${type}.${ext}`;
@@ -89,6 +108,7 @@ function UploadDialog({ onClose }) {
           <input ref={input} type="file" multiple hidden onChange={e => { setFiles(f => [...f, ...Array.from(e.target.files || [])]); e.target.value = ''; }} />
           <button type="button" className="avx-btn" onClick={() => input.current?.click()}><Upload size={18} />Choose files</button>
           {files.length > 0 && <ul className="avx-found">{files.map((f, i) => <li key={`${f.name}${i}`}><button type="button" onClick={() => setFiles(list => list.filter((_, j) => j !== i))} title="Remove">{f.name}<small>remove</small></button></li>)}</ul>}
+          {customer && <p className="avx-modal-note">Goes to {match?.name || customer} / {TYPE_FOLDER[type]}</p>}
           {planned && files.length > 0 && <p className="avx-modal-note">Saved as {planned}</p>}
           {message && <p className="avx-modal-note err">{message}</p>}
           <button type="button" className="avx-ref-save" onClick={send} disabled={busy || !files.length}>{busy ? 'Uploading…' : `Upload ${files.length || ''} file${files.length === 1 ? '' : 's'}`}</button>
@@ -101,6 +121,11 @@ function UploadDialog({ onClose }) {
 export default function VaultScreen({ onOpenAsset, onSendToTasks }) {
   const [category, setCategory] = useState('');
   const [seed, setSeed] = useState({ id: 0, search: '' });
+  // The customer folder and sub-folder filters, shared by the views: they survive switching
+  // views and tell Upload where the person is.
+  const [customer, setCustomer] = useState('');
+  const [folder, setFolder] = useState('');
+  const uploadType = uploadTypeFor(category, folder);
   const [uploading, setUploading] = useState(false);
   const [trashing, setTrashing] = useState(false);
   const go = (c, search) => { setCategory(c); if (search !== undefined) setSeed(s => ({ id: s.id + 1, search })); };
@@ -134,6 +159,9 @@ export default function VaultScreen({ onOpenAsset, onSendToTasks }) {
   };
   const studio = {
     openIn,
+    customer, setCustomer, folder, setFolder,
+    // Set once a customer is picked: the Upload button then says what it will upload, and where.
+    uploadTo: customer ? { label: TYPE_NAME[uploadType], where: TYPE_FOLDER[uploadType] } : null,
     setUploading,
     trashing,
     // Called by a view with its own ticked rows bound in (vaultShared CommandBar / StudioPicked / RowMenu).
@@ -169,7 +197,7 @@ export default function VaultScreen({ onOpenAsset, onSendToTasks }) {
   return (
     <div className="avx-page">
       {screen}
-      {uploading && <UploadDialog onClose={() => setUploading(false)} />}
+      {uploading && <UploadDialog preset={{ customer, type: uploadType }} onClose={() => setUploading(false)} />}
       <Toasts />
     </div>
   );

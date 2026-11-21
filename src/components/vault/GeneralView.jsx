@@ -25,14 +25,15 @@ export function GeneralView({ category, onCategory, seed, studio }) {
   const [orderType, setOrderType] = useState('');
   const [status, setStatus] = useState('');
   const [entity, setEntity] = useState('');
-  const [customer, setCustomer] = useState('');
-  const [folder, setFolder] = useState('');
+  // Customer and folder are kept by VaultScreen: they survive switching views and tell Upload where to file.
+  const customer = studio.customer || ''; const setCustomer = studio.setCustomer;
+  const folder = studio.folder || ''; const setFolder = studio.setFolder;
   const [period, setPeriod] = useState('Custom');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [qa, setQa] = useState('');
   const [ready, setReady] = useState('');
-  const [more, setMore] = useState(false);
+  const [more, setMore] = useState(Boolean(studio.customer));
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [picked, setPicked] = useState(new Set());

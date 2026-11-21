@@ -248,7 +248,9 @@ export function CommandBar({ search, onSearch, connected, watching, studio, targ
           <button type="button" role="menuitem" onClick={go(exportCsv)}><Download size={18} />Download CSV</button>
         </div>}
       </div>
-      <button type="button" className="avx-btn" onClick={() => studio.setUploading(true)}><Upload size={18} />Import Files</button>
+      <button type="button" className="avx-btn" onClick={() => studio.setUploading(true)}
+        title={studio.uploadTo ? `Upload into ${studio.uploadTo.where}, named to the AW standard` : 'Upload into a customer\'s folder'}>
+        <Upload size={18} />{studio.uploadTo ? `Upload ${studio.uploadTo.label}` : 'Import Files'}</button>
     </div>
   );
 }
@@ -280,7 +282,7 @@ export function FacetFilters({ filters, customer, folder, onCustomer, onFolder }
   const folders = customer ? (data?.folders || []) : [];
   const listId = 'avx-customers';
   const [term, setTerm] = useState('');
-  useEffect(() => { setTerm(customers.find(c => c.key === customer)?.name || ''); }, [customer, customers.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setTerm(customers.find(c => c.key === customer)?.name || customer || ''); }, [customer, customers.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const pickByName = v => {
     setTerm(v);
     if (!v) { onCustomer(''); return; }

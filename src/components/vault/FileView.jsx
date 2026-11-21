@@ -77,8 +77,9 @@ export function FileView({ view, category, onCategory, seed, studio }) {
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
   const [entity, setEntity] = useState('');
-  const [customer, setCustomer] = useState('');
-  const [folder, setFolder] = useState('');
+  // Customer and folder are kept by VaultScreen: they survive switching views and tell Upload where to file.
+  const customer = studio.customer || ''; const setCustomer = studio.setCustomer;
+  const folder = studio.folder || ''; const setFolder = studio.setFolder;
   const [format, setFormat] = useState('');
   const [status, setStatus] = useState('');
   const [qa, setQa] = useState('');
