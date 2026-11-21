@@ -342,7 +342,7 @@ export function FacetFilters({ filters, customer, folder, onCustomer, onFolder }
       <label className="avx-facet"><span>Customer folder</span><input className="avx-in boxed" list={listId} value={term} onChange={e => pickByName(e.target.value)} placeholder={`All customers${customers.length ? ` (${customers.length})` : ''}`} />
         <datalist id={listId}>{customers.map(c => <option key={c.key} value={c.name}>{`${c.files} files`}</option>)}</datalist></label>
       <label className="avx-facet"><span>Folder</span><span className="avx-sel"><select value={folder} disabled={!customer} onChange={e => onFolder(e.target.value)} aria-label="Folder">
-        <option value="">{customer ? 'All folders' : 'Pick customer'}</option>{folders.map(f => <option key={f.key} value={f.key}>{`${f.key} (${f.files})`}</option>)}</select><ChevronDown size={15} /></span></label>
+        <option value="">{customer ? 'All folders' : 'Pick customer'}</option>{folders.map(f => <option key={f.key} value={f.key}>{`${f.key} (${f.files})${f.last_at ? ` · ${new Date(f.last_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}` : ''}`}</option>)}</select><ChevronDown size={15} /></span></label>
     </>
   );
 }

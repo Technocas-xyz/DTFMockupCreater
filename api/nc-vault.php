@@ -211,9 +211,10 @@ switch ($action) {
         $folders = [];
         if (!empty($_GET['entity_key'])) {
             $args2 = []; $q2 = $_GET; unset($q2['folder']);
-            $s = $db->prepare('SELECT folder AS key, COUNT(*) AS files FROM files ' . where_for($q2, $args2) . ' GROUP BY folder ORDER BY folder');
+            // Newest work first (owner, 22 Nov 2026), with the folder's last change for the dropdown.
+            $s = $db->prepare('SELECT folder AS key, COUNT(*) AS files, MAX(modified) AS last FROM files ' . where_for($q2, $args2) . ' GROUP BY folder ORDER BY last DESC, folder');
             $s->execute($args2);
-            $folders = array_map(fn($f) => ['key' => $f['key'], 'files' => (int)$f['files']], $s->fetchAll());
+            $folders = array_map(fn($f) => ['key' => $f['key'], 'files' => (int)$f['files'], 'last_at' => iso($f['last'])], $s->fetchAll());
         }
         out(['customers' => $customers, 'folders' => $folders]);
     }
