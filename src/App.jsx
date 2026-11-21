@@ -209,8 +209,8 @@ function App() {
   useEffect(() => {
     const handoffParams = new URLSearchParams(window.location.search);
     const handoff = handoffParams.get('artwork');
-    // The CRM's Customer Vault can ask for the gang sheet builder or the mockup page (?page=…).
-    const handoffPage = ['bgremover', 'mockupv2', 'gangsheet'].includes(handoffParams.get('page')) ? handoffParams.get('page') : 'bgremover';
+    // The CRM's Artwork Vault can ask for any tool its "Open in" menu lists (?page=…).
+    const handoffPage = ['bgremover', 'mockupv2', 'gangsheet', 'qa', 'contrast'].includes(handoffParams.get('page')) ? handoffParams.get('page') : 'bgremover';
     if (!handoff) return;
     let active = true;
     detectApiBase().then(async (apiBase) => {
@@ -222,6 +222,9 @@ function App() {
       setStudioFileName(meta.data?.file_name || 'artwork.png');
       setArtwork(dataUrl);
       setArtworkFile(new File([content], meta.data?.file_name || 'artwork.png', { type: content.type || 'image/png' }));
+      // Hand it on as the studio's own Vault does (openVaultAsset), so each tool finds the file where it looks.
+      if (handoffPage === 'mockupv2') { sendToMockup(dataUrl); return; }
+      setSharedArtwork({ dataUrl, filename: meta.data?.file_name || 'artwork.png', assetId: meta.data?.id || null, customerName: meta.data?.entity_name || null });
       setCurrentPage(handoffPage);
     }).catch(() => { if (active) setStudioMessage('Artwork handoff could not be loaded'); });
     return () => { active = false; };
