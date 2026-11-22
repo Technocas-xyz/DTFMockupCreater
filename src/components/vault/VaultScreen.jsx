@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Upload, X } from './icons';
-import { blobToDataUrl, bridgeUrl, fetchAssetBlob, getBridge, getJson, listView, printshopIds, trashAssets } from './vaultKit';
-import { Toasts, refreshVault, toast, useLoad } from './vaultShared';
+import { blobToDataUrl, bridgeUrl, fetchAssetBlob, fmtDateTime, getBridge, getJson, listView, printshopIds, trashAssets } from './vaultKit';
+import { Thumb, Toasts, cn, refreshVault, toast, useLoad } from './vaultShared';
 import { FileView } from './FileView';
 import { GeneralView } from './GeneralView';
 import { ReferenceView } from './ReferenceView';
@@ -39,12 +39,46 @@ export function uploadTypeFor(category, folder) {
   return { reference: 'REF', source: 'SRC', wrk: 'WRK', fnl: 'FNL', pr: 'FNLA' }[category] || 'SRC';
 }
 
+// The design code a working file inherits from its reference — as Printshop's designCode() reads it.
+const codeOf = r => (r.artwork_code || String(r.file_name || '').replace(/\.[^.]*$/, '').replace(/-(SRC|REF|WRK|FNL|FNLA|GS|MU|MOCK|OUT)\d*$/i, '')).toUpperCase();
+const newestFirst = (a, b) => String(b.source_modified_at || '').localeCompare(String(a.source_modified_at || ''));
+
+/**
+ * "Made from which reference?" for a working-file upload (owner, 22 Nov 2026): the
+ * customer's reference and source files, newest on top. The WRK then takes that
+ * reference's design code, which is what ties the two together everywhere (the file
+ * panel's Reference link, Printshop's links).
+ */
+function RefPicker({ customer, value, onPick }) {
+  const refs = useLoad(() => Promise.all(['reference', 'source'].map(category => listView({ entity_key: customer, category, limit: 60 })))
+    .then(lists => lists.flatMap(l => l.rows).filter(r => r.kind !== 'text' && (r.lifecycle_code === 'REF' || r.lifecycle_code === 'SRC')).sort(newestFirst)), [customer], Boolean(customer));
+  const rows = refs.data || [];
+  if (!customer) return <p className="avx-modal-note">Pick the customer first</p>;
+  if (refs.isLoading) return <p className="avx-modal-note">Loading references…</p>;
+  if (refs.isError) return <p className="avx-modal-note err">{refs.error?.message || 'Could not load references'}</p>;
+  if (!rows.length) return <p className="avx-modal-note">This customer has no reference files yet. Upload the reference first.</p>;
+  return (
+    <div className="avx-refpick" role="listbox" aria-label="Reference this work was made from">
+      {rows.map(r => (
+        <button type="button" key={r.id} role="option" aria-selected={value?.id === r.id} className={cn('avx-refpick-item', value?.id === r.id && 'on')}
+          onClick={() => onPick(r)} title={r.file_name}>
+          <span className="avx-refpick-img"><Thumb asset={r} /></span>
+          <b>{codeOf(r)}-{r.lifecycle_code}</b>
+          <small>{fmtDateTime(r.source_modified_at)}</small>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function UploadDialog({ onClose, preset = {} }) {
   const [customer, setCustomer] = useState(preset.customer || '');
   const [term, setTerm] = useState(preset.customer || '');
   const [type, setType] = useState(preset.type || 'SRC');
   const [files, setFiles] = useState([]);
   const [attachTo, setAttachTo] = useState('');
+  const [madeFrom, setMadeFrom] = useState(null); // the picked reference, for a WRK
+  const [resolving, setResolving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const input = useRef(null);
@@ -53,20 +87,33 @@ function UploadDialog({ onClose, preset = {} }) {
   const needsAttach = ATTACH_TYPES.has(type);
   // Printshop files and names the upload, under its own key for this customer folder.
   const psKey = useLoad(() => getJson('ps_entity', { entity_key: customer }).then(d => d.entity_key), [customer], Boolean(customer));
-  const pieces = useLoad(() => getBridge('pieces', { entity_key: psKey.data }), [psKey.data], Boolean(psKey.data && needsAttach));
-  useEffect(() => { setAttachTo(''); }, [customer, type]);
+  const fromRef = type === 'WRK';
+  const pieces = useLoad(() => getBridge('pieces', { entity_key: psKey.data }), [psKey.data], Boolean(psKey.data && needsAttach && !fromRef));
+  useEffect(() => { setAttachTo(''); setMadeFrom(null); }, [customer, type]);
+  // The vault lists Nextcloud's file ids; the upload attaches by Printshop's id for the same file.
+  const pickRef = async r => {
+    setMadeFrom(r); setAttachTo(''); setMessage(''); setResolving(true);
+    try {
+      const map = await printshopIds([r.id]);
+      if (map?.[r.id]) setAttachTo(map[r.id]);
+      else setMessage('Printshop has not indexed this reference yet. Try again in a minute.');
+    } catch (e) { setMessage(e.message || 'Could not look this reference up'); }
+    setResolving(false);
+  };
   const match = useMemo(() => customers.find(c => c.name === term || c.key === term), [customers, term]);
   useEffect(() => { setCustomer(match?.key || ''); }, [match]);
   // A preset customer arrives as its folder key; show their name once the list is in.
   useEffect(() => { if (preset.customer && term === preset.customer) { const c = customers.find(x => x.key === preset.customer); if (c) setTerm(c.name); } }, [customers.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const piece = (pieces.data?.rows || []).find(p => p.id === attachTo);
   const ext = (files[0]?.name.split('.').pop() || 'png').toLowerCase();
-  const planned = needsAttach ? (piece ? `${piece.artwork_code}-${type}.${ext}` : '') : `AW-<code>-<next number>-${type}.${ext}`;
+  const planned = fromRef ? (madeFrom && attachTo ? `${codeOf(madeFrom)}-${type}.${ext}` : '')
+    : needsAttach ? (piece ? `${piece.artwork_code}-${type}.${ext}` : '') : `AW-<code>-<next number>-${type}.${ext}`;
 
   const send = async () => {
     if (!customer) { setMessage('Pick the customer first'); return; }
     if (!psKey.data) { setMessage(psKey.isError ? psKey.error?.message || 'Printshop does not know this customer yet' : 'Looking the customer up…'); return; }
-    if (needsAttach && !attachTo) { setMessage('Pick the design this file belongs to'); return; }
+    if (fromRef && resolving) { setMessage('Looking the reference up…'); return; }
+    if (needsAttach && !attachTo) { setMessage(fromRef ? 'Pick the reference this work was made from' : 'Pick the design this file belongs to'); return; }
     setBusy(true); setMessage('');
     let ok = 0; const failures = [];
     for (const file of files) {
@@ -99,13 +146,18 @@ function UploadDialog({ onClose, preset = {} }) {
           <label>Type
             <select value={type} onChange={e => setType(e.target.value)}>{UPLOAD_TYPES.map(t => <option key={t.code} value={t.code}>{t.label}</option>)}</select>
           </label>
-          {needsAttach && <label>Belongs to design
+          {fromRef && <div className="avx-refpick-wrap">
+            <span className="avx-refpick-label">Made from reference <small>newest first</small></span>
+            <RefPicker customer={customer} value={madeFrom} onPick={pickRef} />
+            {madeFrom && <p className="avx-modal-note">Made from {codeOf(madeFrom)}-{madeFrom.lifecycle_code} · {madeFrom.file_name}</p>}
+          </div>}
+          {needsAttach && !fromRef && <label>Belongs to design
             <select value={attachTo} disabled={!customer || pieces.isLoading} onChange={e => setAttachTo(e.target.value)}>
               <option value="">{!customer ? 'Pick the customer first' : pieces.isLoading ? 'Loading designs…' : (pieces.data?.rows || []).length ? 'Choose the design' : 'This customer has no designs yet'}</option>
               {(pieces.data?.rows || []).map(p => <option key={p.id} value={p.id}>{`${p.artwork_code} · ${p.file_name}`}</option>)}
             </select>
           </label>}
-          <input ref={input} type="file" multiple hidden onChange={e => { setFiles(f => [...f, ...Array.from(e.target.files || [])]); e.target.value = ''; }} />
+          <input ref={input} type="file" multiple hidden onChange={e => { const picked = Array.from(e.target.files || []); setFiles(f => [...f, ...picked]); e.target.value = ''; }} />
           <button type="button" className="avx-btn" onClick={() => input.current?.click()}><Upload size={18} />Choose files</button>
           {files.length > 0 && <ul className="avx-found">{files.map((f, i) => <li key={`${f.name}${i}`}><button type="button" onClick={() => setFiles(list => list.filter((_, j) => j !== i))} title="Remove">{f.name}<small>remove</small></button></li>)}</ul>}
           {customer && <p className="avx-modal-note">Goes to {match?.name || customer} / {TYPE_FOLDER[type]}</p>}

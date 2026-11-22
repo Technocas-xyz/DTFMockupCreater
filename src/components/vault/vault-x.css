@@ -382,3 +382,17 @@
 @media (max-width: 700px) { .avx-picker { width: 100%; } }
 .avx-filters > .avx-field, .avx-more > .avx-field { display: grid; gap: 6px; font-size: 12.5px; font-weight: 800; letter-spacing: .02em; color: var(--ink); }
 .avx-page .avx-picker-search input:focus { border: 0; box-shadow: none; outline: 0; }
+
+/* ── Upload a working file: "made from which reference?" (22 Nov 2026) ── */
+.avx-refpick-wrap { display: grid; gap: 6px; }
+.avx-refpick-label { font-size: 13px; font-weight: 700; color: var(--ink, #0f1d36); }
+.avx-refpick-label small { font-weight: 500; color: var(--mut); margin-left: 6px; }
+.avx-refpick { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; max-height: 270px; overflow: auto; padding: 2px; }
+.avx-refpick-item { display: grid; gap: 3px; padding: 6px; border: 1.5px solid var(--b); border-radius: 10px; background: #fff; cursor: pointer; text-align: left; min-width: 0; }
+.avx-refpick-item:hover { border-color: var(--blue); }
+.avx-refpick-item.on { border-color: var(--blue); box-shadow: 0 0 0 2px #2563eb33; background: #f3f7ff; }
+.avx-refpick-img { display: grid; place-items: center; height: 76px; border-radius: 7px; overflow: hidden; background: #f4f6fa; }
+.avx-refpick-img img { width: 100%; height: 100%; object-fit: contain; }
+.avx-refpick-item b { font-size: 11.5px; line-height: 1.25; overflow-wrap: anywhere; }
+.avx-refpick-item small { font-size: 11px; color: var(--mut); }
+.avx-modal-box.wide:has(.avx-refpick) { width: min(680px, 100%); max-height: 88vh; }
