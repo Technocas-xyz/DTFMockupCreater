@@ -13,10 +13,15 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# CPU-only PyTorch: this server has no GPU.
-RUN pip install torch --index-url https://download.pytorch.org/whl/cpu
+# CPU-only PyTorch: this server has no GPU. torchvision must come from the
+# same CPU index as torch: spandrel depends on it, and a torchvision pulled
+# from PyPI is built for a different torch, which fails at model load with
+# "operator torchvision::nms does not exist".
+RUN pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 COPY requirements.txt .
 RUN pip install -r requirements.txt
+# Fail the build here, not at the first job, if torch and torchvision disagree.
+RUN python -c "import torch, torchvision, spandrel; torchvision.ops.nms(torch.zeros((1,4)), torch.zeros(1), 0.5); print('torch', torch.__version__, 'torchvision', torchvision.__version__)"
 
 # Model weights are baked into the image so the service never downloads at
 # runtime. Real-ESRGAN is required; SwinIR is optional (restoration falls back
