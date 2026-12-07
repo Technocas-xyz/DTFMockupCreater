@@ -1,0 +1,187 @@
+"""End-to-end checks on synthetic artwork.
+
+The artwork is built to contain what breaks naive tools: a black outline
+touching transparency, a white area inside the design, a 2-pixel line, and
+transparent pixels that store black (as most exporters do).
+
+Run:  MODEL_DIR=/path/to/models DATA_DIR=/tmp/pr pytest -q
+Without MODEL_DIR the AI test is skipped and Lanczos paths are still tested.
+"""
+import os
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+os.environ.setdefault("MODEL_DIR", str(Path(__file__).parent / "_no_models"))
+
+from app import pipeline, upscale  # noqa: E402
+from app.options import Options  # noqa: E402
+
+
+class Recorder:
+    def __init__(self):
+        self.steps, self.files = {}, {}
+
+    def step(self, sid, status, data=None):
+        self.steps[sid] = (status, data)
+
+    def progress(self, sid, f):
+        pass
+
+    def file(self, key, name):
+        self.files[key] = name
+
+
+def make_artwork(size=400, ppi_hint=None):
+    h = w = size
+    rgba = np.zeros((h, w, 4), np.uint8)           # transparent = black RGB
+    yy, xx = np.mgrid[0:h, 0:w]
+    c = size / 2
+    r = (xx - c) ** 2 + (yy - c) ** 2
+    outer, inner = (size * 0.4) ** 2, (size * 0.34) ** 2
+    ring = (r <= outer) & (r > inner)
+    disc = r <= inner
+    rgba[disc] = (230, 40, 60, 255)                # red fill
+    rgba[ring] = (0, 0, 0, 255)                    # black outline on the edge
+    box = (abs(xx - c) < size * 0.1) & (abs(yy - c) < size * 0.1)
+    rgba[box] = (255, 255, 255, 255)               # white inside the design
+    line = (abs(yy - size * 0.85) < 1) & (abs(xx - c) < size * 0.3)
+    rgba[line] = (0, 0, 0, 255)                    # 2px line, separate element
+    return rgba
+
+
+def run(rgba, tmp_path, name="art.png", **opts):
+    src = tmp_path / name
+    Image.fromarray(rgba, "RGBA").save(src)
+    rec = Recorder()
+    result = pipeline.run(tmp_path, src, Options(**opts), name, rec)
+    out = np.asarray(Image.open(tmp_path / rec.files["png"]))
+    return result, rec, out
+
+
+def test_default_size_and_validation(tmp_path):
+    result, rec, out = run(make_artwork(400), tmp_path, upscale="off")
+    o = result["output"]
+    assert o["width_px"] == round(10.75 * 300)
+    assert o["height_px"] == round(10.75 * 300)          # square artwork
+    assert out.shape == (o["height_px"], o["width_px"], 4)
+    assert o["valid"]
+    with Image.open(tmp_path / rec.files["png"]) as im:
+        assert abs(im.info["dpi"][0] - 300) < 0.6
+        assert im.info.get("icc_profile")
+    assert set(rec.steps) == {s for s, _ in pipeline.STEPS}
+
+
+def test_black_outline_and_white_interior_survive(tmp_path):
+    src = make_artwork(400)
+    result, rec, out = run(src, tmp_path, upscale="off", target_width_in=2.0, ppi=200)
+    # 2" at 200 PPI = 400 px: kept as-is (no resampling)
+    assert rec.steps["sizing"][1]["method"] == "keep"
+    a = out[..., 3]
+    ring = (src[..., 3] == 255) & (src[..., :3].sum(axis=2) == 0)
+    # Jagged-edge smoothing anti-aliases the outermost pixel of the silhouette,
+    # so judge the outline one pixel in from its edge.
+    ring_core = ring & np.roll(ring, 1, 0) & np.roll(ring, -1, 0) & np.roll(ring, 1, 1) & np.roll(ring, -1, 1)
+    # The black outline is still black and still opaque.
+    assert (a[ring_core] == 255).mean() > 0.99
+    assert (out[ring_core][:, :3].max(axis=1) < 40).mean() > 0.99
+    # Smoothing never moves the edge: every originally solid pixel stays ≥ 50 %.
+    assert (a[src[..., 3] == 255] >= 128).mean() > 0.999
+    white = (src[..., :3].min(axis=2) == 255) & (src[..., 3] == 255)
+    assert (out[white][:, :3].min(axis=1) > 240).mean() > 0.97
+    # Silhouette preserved: transparency outside the artwork unchanged.
+    outside = src[..., 3] == 0
+    assert (a[outside] == 0).mean() > 0.99
+
+
+def test_no_smoothing_keeps_pixels_exact(tmp_path):
+    src = make_artwork(400)
+    result, rec, out = run(src, tmp_path, upscale="off", target_width_in=2.0, ppi=200,
+                           edge_smooth="off", sharpen="off", restore="off")
+    assert np.array_equal(out[..., 3], src[..., 3])
+    solid = src[..., 3] == 255
+    assert np.array_equal(out[solid][:, :3], src[solid][:, :3])
+
+
+def test_explicit_box_keeps_aspect(tmp_path):
+    rgba = make_artwork(400)[:, :300]                    # 300×400, portrait
+    result, rec, out = run(rgba, tmp_path, upscale="off", target_width_in=6, target_height_in=6)
+    o = result["output"]
+    assert o["height_px"] == 1800                        # fitted to height
+    assert o["width_px"] == round(6 * 300 * 300 / 400)
+
+
+def test_underbase_is_choked(tmp_path):
+    result, rec, out = run(make_artwork(400), tmp_path, upscale="off", target_width_in=4)
+    ub = np.asarray(Image.open(tmp_path / rec.files["underbase"]))
+    assert ub.shape == out.shape[:2]
+    assert (ub > 0).sum() < (out[..., 3] > 0).sum()      # smaller than the colour layer
+    assert not ((ub > 0) & (out[..., 3] == 0)).any()     # never outside it
+
+
+def test_tiff_export(tmp_path):
+    result, rec, out = run(make_artwork(200), tmp_path, upscale="off", target_width_in=1, export_tiff=True)
+    with Image.open(tmp_path / rec.files["tiff"]) as im:
+        assert im.mode == "RGBA"
+        assert np.array_equal(np.asarray(im)[..., 3], out[..., 3])
+    assert result["output"]["validation"]["tiff"]["valid"]
+
+
+def test_blockiness_detects_jpeg_not_grid_aligned_art(tmp_path):
+    from app.imaging import load_image
+    from app.inspection import inspect
+
+    # Clean PNG whose shape edges sit on the 8px grid: must not read as JPEG.
+    clean = inspect(*load_image(_save(make_artwork(400), tmp_path / "clean.png")))
+    assert clean["compression"]["artifacts"] in ("none",)
+
+    # A smooth gradient saved as a low-quality JPEG: blocking must be found.
+    yy, xx = np.mgrid[0:400, 0:400]
+    rgb = np.dstack([xx * 0.5 + 30, yy * 0.4 + 60, (xx + yy) * 0.25 + 20]).astype(np.uint8)
+    path = tmp_path / "blocky.jpg"
+    Image.fromarray(rgb, "RGB").save(path, "JPEG", quality=8)
+    blocky = inspect(*load_image(path))
+    assert blocky["compression"]["blockiness"] > 1.12
+
+
+def test_lanczos_enlargement_leaves_no_ghost_ring(tmp_path):
+    src = make_artwork(200)
+    result, rec, out = run(src, tmp_path, upscale="off", target_width_in=2.0, ppi=300)  # ×3
+    content = (src[..., 3] > 0).astype(np.uint8)
+    grown = np.zeros_like(content)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            grown |= np.roll(np.roll(content, dy, 0), dx, 1)
+    far = np.asarray(Image.fromarray(grown * 255).resize(out.shape[1::-1], Image.Resampling.NEAREST)) == 0
+    assert (out[..., 3][far] == 0).all()
+
+
+def _save(rgba, path):
+    Image.fromarray(rgba, "RGBA").save(path)
+    return path
+
+
+@pytest.mark.skipif(not upscale.status()["available"], reason="Real-ESRGAN weights not available")
+def test_ai_upscale_preserves_artwork(tmp_path):
+    src = make_artwork(256)
+    result, rec, out = run(src, tmp_path, target_width_in=1024 / 300, ppi=300)   # exactly ×4
+    up = rec.steps["upscale"][1]
+    assert up["engine"].startswith("Real-ESRGAN")
+    small = np.asarray(Image.fromarray(out).resize((256, 256), Image.Resampling.BOX))
+    ring = (src[..., 3] == 255) & (src[..., :3].sum(axis=2) == 0)
+    inner_ring = ring & (np.roll(ring, 2, 0) & np.roll(ring, -2, 0) & np.roll(ring, 2, 1) & np.roll(ring, -2, 1))
+    assert (small[inner_ring][:, :3].max(axis=1) < 60).mean() > 0.95
+    # Away from the edge (resampling legitimately softens the boundary pixel),
+    # transparent stays transparent: the network never invents opacity.
+    content = (src[..., 3] > 0).astype(np.uint8)
+    near = np.zeros_like(content)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            near |= np.roll(np.roll(content, dy, 0), dx, 1)
+    far_outside = near == 0
+    # ≤ 2/255 allows for the test's own box-downsampling blending neighbours.
+    assert (small[..., 3][far_outside] <= 2).mean() > 0.999

@@ -11,6 +11,9 @@ services:
       # Required so api/auth.php?action=sso can validate the X-DECOINKS-SSO-SECRET
       # header injected by the Authentik proxy. Loaded from ./.env (gitignored).
       - SSO_SHARED_SECRET=${SSO_SHARED_SECRET:?set SSO_SHARED_SECRET in DTFMockupCreater/.env}
+      # Print Ready page → internal processing service (api/print-ready.php).
+      - PRINT_READY_URL=http://print-ready:8000
+      - PRINT_READY_TOKEN=${PRINT_READY_TOKEN:-}
     env_file:
       - /root/decoinks/backend/.env
     networks:
@@ -33,9 +36,33 @@ services:
       - app
     restart: unless-stopped
 
+  # Print-ready processing (Real-ESRGAN, OpenCV, Pillow) — CPU only.
+  # Not published on any host port: only the app container can reach it.
+  # Limits sized for a shared 15 GB / 4-core server.
+  print-ready:
+    build: ./print-ready-service
+    environment:
+      - PRINT_READY_TOKEN=${PRINT_READY_TOKEN:-}
+      # Real-ESRGAN costs roughly 30–50 s per source megapixel on CPU; above
+      # this size the AI step is replaced by Lanczos to keep jobs to minutes.
+      - AI_MAX_INPUT_MP=2
+      # 60 MP covers 22" × 30" at 300 PPI.
+      - MAX_OUTPUT_MP=60
+      # Leave two of the four cores for the other services.
+      - TORCH_THREADS=2
+      - JOB_TTL_HOURS=24
+    volumes:
+      - print-ready-data:/data
+      - ./print-ready-service/profiles:/app/profiles:ro
+    networks:
+      - default
+    mem_limit: 6g
+    restart: unless-stopped
+
 volumes:
   garment-data:
   vault-index:
+  print-ready-data:
 
 networks:
   decoinks_central:

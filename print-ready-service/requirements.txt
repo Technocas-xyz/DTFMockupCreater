@@ -1,0 +1,10 @@
+# torch is installed separately in the Dockerfile from the CPU-only index
+# (the default wheel bundles ~2 GB of CUDA libraries this server cannot use).
+numpy>=2.0,<3
+opencv-python-headless>=4.10
+pillow>=11.0
+spandrel>=0.4
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+pydantic>=2.7

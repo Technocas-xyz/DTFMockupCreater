@@ -18,6 +18,7 @@ const PAGE_SIZE = 60;
 // Where a selected file can be sent. These mirror the studio's own pages.
 const TARGETS = [
   { page: 'bgremover', label: 'Artwork Editor', primary: true },
+  { page: 'printready', label: 'Print Ready' },
   { page: 'mockupv2', label: 'Mockup' },
   { page: 'gangsheet', label: 'Gang Sheet' },
   { page: 'qa', label: 'QA Analysis' },
