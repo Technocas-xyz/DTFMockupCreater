@@ -24,6 +24,7 @@ export function GeneralView({ category, onCategory, seed, studio }) {
   const [orderType, setOrderType] = useState('');
   const [status, setStatus] = useState('');
   const [entity, setEntity] = useState('');
+  const [who, setWho] = useState('');
   // Customer and folder are kept by VaultScreen: they survive switching views and tell Upload where to file.
   const customer = studio.customer || ''; const setCustomer = studio.setCustomer;
   const folder = studio.folder || ''; const setFolder = studio.setFolder;
@@ -43,9 +44,9 @@ export function GeneralView({ category, onCategory, seed, studio }) {
 
   const filters = useMemo(() => ({
     search: q || undefined, order_type: orderType || undefined, status: status ? statusValue(status) : undefined, from: from || undefined, to: to || undefined,
-    entity_search: entity || undefined, qa: qa || undefined, ready: ready || undefined,
+    entity_search: entity || undefined, entity_kind: who || undefined, qa: qa || undefined, ready: ready || undefined,
     entity_key: customer || undefined, folder: folder || undefined,
-  }), [q, orderType, status, from, to, entity, qa, ready, customer, folder]);
+  }), [q, orderType, status, from, to, entity, who, qa, ready, customer, folder]);
   const params = useMemo(() => ({ ...filters, category: category || undefined, page, limit }), [filters, category, page, limit]);
   const list = useLoad(() => listView(params), [JSON.stringify(params)]);
   const stats = useLoad(() => viewStats(filters), [JSON.stringify(filters)]);
@@ -60,7 +61,7 @@ export function GeneralView({ category, onCategory, seed, studio }) {
 
   const applyPeriod = p => { const r = periodRange(p); setPeriod(p); setFrom(r.from); setTo(r.to); setPage(1); };
   const clear = () => {
-    setSearch(''); setQ(''); onCategory(''); setOrderType(''); setStatus(''); setEntity(''); setCustomer(''); setFolder(''); setFrom(''); setTo(''); setQa(''); setReady('');
+    setSearch(''); setQ(''); onCategory(''); setOrderType(''); setStatus(''); setEntity(''); setWho(''); setCustomer(''); setFolder(''); setFrom(''); setTo(''); setQa(''); setReady('');
     setPeriod('Custom'); setPage(1);
   };
   const pick = c => { onCategory(c); setPage(1); };
@@ -90,7 +91,8 @@ export function GeneralView({ category, onCategory, seed, studio }) {
             <option value="">All Order Types</option><option value="dtf">DTF Transfers</option><option value="apparel">Custom Apparel</option><option value="gangsheet">Gangsheet</option></select><ChevronDown size={15} /></span></label>
           <label><span>STATUS</span><span className="avx-sel"><select value={status} onChange={e => { setStatus(e.target.value); setPage(1); }} aria-label="Status">
             <option value="">All Statuses</option>{STATUSES.map(s => <option key={s}>{s}</option>)}</select><ChevronDown size={15} /></span></label>
-          <div className="avx-field"><span>LEAD / CUSTOMER</span><EntityPicker filters={{ ...filters, entity_search: undefined, entity_key: undefined, folder: undefined, category: category || undefined }} value={entity} onChange={v => { setEntity(v); setPage(1); }} /></div>
+          <div className="avx-field"><span>LEAD / CUSTOMER</span><EntityPicker filters={{ ...filters, entity_search: undefined, entity_kind: undefined, entity_key: undefined, folder: undefined, category: category || undefined }} value={entity} onChange={v => { setEntity(v); setPage(1); }}
+            kind={who} onKind={k => { setWho(k); setPage(1); }} /></div>
           <button type="button" className={cn('avx-link', more && 'on')} aria-expanded={more} onClick={() => setMore(v => !v)}><SlidersHorizontal size={17} />More Filters</button>
           <button type="button" className="avx-link" onClick={clear}><RefreshCw size={16} />Clear Filters</button>
         </div>

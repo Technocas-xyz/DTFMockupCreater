@@ -10,7 +10,7 @@
  *  GET  ps_ids  — the Printshop asset id of a file, only for the two flows that
  *               still go through Printshop: the Artwork Editor's save-back and
  *               Task Management's artwork links.
- *  PUT  details, ref_save        POST final, move, bulk, ref_create, ref_move, trash
+ *  PUT  details, ref_save        POST final, move, bulk, ref_create, ref_move, trash, relabel, delete
  */
 require __DIR__ . '/vault/lib.php';
 
@@ -38,6 +38,11 @@ const CATEGORY_SQL = [
     'mockup' => "lifecycle IN ('MOCK','MU')",
     'pr' => '(' . PROD . " AND lifecycle IN ('FNLA','FNL','WRK'))",
     'gangsheet' => "lifecycle='GS'",
+    // CRM vault (25 Nov 2026): files sent to the customer kept burying what agents save from the chat.
+    // Extra keys only; the studio's own views above are unchanged.
+    'notsent' => "COALESCE(lifecycle,'') <> 'OUT'",
+    'srconly' => "lifecycle='SRC'",
+    'sent' => "lifecycle='OUT'",
 ];
 
 function iso($ts) { return $ts ? gmdate('Y-m-d\TH:i:s\Z', (int)$ts) : null; }
@@ -81,6 +86,12 @@ function where_for(array $q, array &$args, $skipCategory = false) {
     if (!empty($q['search'])) { $s = '%' . $q['search'] . '%'; $add('(file_name LIKE ? OR path LIKE ? OR entity_name LIKE ? OR artwork_code LIKE ? OR p_artwork_name LIKE ?)', $s, $s, $s, $s, $s); }
     if (!empty($q['entity_search'])) $add('entity_name LIKE ?', '%' . $q['entity_search'] . '%');
     if (!empty($q['entity_key'])) $add('customer_folder = ?', $q['entity_key']);
+    // Lead / Customer (Printshop, 29 Nov 2026): a customer's file is the customer's, one with only a lead the lead's.
+    // The names come from Printshop's own lists (ps_entity_kinds), customer first.
+    if (($q['entity_kind'] ?? '') === 'customer' || ($q['entity_kind'] ?? '') === 'lead') {
+        ps_entity_kinds();
+        $add('lower(entity_name) IN (SELECT name_lower FROM entity_kinds WHERE kind = ?)', $q['entity_kind']);
+    }
     if (!empty($q['folder'])) $add('folder = ?', $q['folder']);
     if (!empty($q['root'])) $add('root = ?', $q['root']);
     if (!empty($q['format'])) $add('ext = ?', strtolower($q['format']));
@@ -153,6 +164,41 @@ function save_props($row, array $props) {
     }
     if ($cols) { $args[] = $row['fileid']; vault_db()->prepare('UPDATE files SET ' . implode(',', $cols) . ' WHERE fileid=?')->execute($args); }
     vault_bump();
+}
+
+/**
+ * Which folder names are customers and which are leads, asked of Printshop's own vault lists (its entity_kind
+ * filter: a file with a customer is the customer's, one with only a lead the lead's). Kept in the index for
+ * five minutes; if Printshop cannot be reached the last list stays in use.
+ */
+function ps_entity_kinds() {
+    static $done = false;
+    if ($done) return; $done = true;
+    $db = vault_db();
+    $db->exec('CREATE TABLE IF NOT EXISTS entity_kinds (name_lower TEXT PRIMARY KEY, kind TEXT NOT NULL)');
+    if ((int)vault_meta('kinds_at') > time() - 300) return;
+    $secret = getenv('PRINTSHOP_JWT_SECRET') ?: '';
+    if (!$secret) return;
+    $backend = rtrim(getenv('PRINTSHOP_INTERNAL_API') ?: 'http://decoinks_backend:8000/api', '/');
+    $b64 = fn($v) => rtrim(strtr(base64_encode($v), '+/', '-_'), '=');
+    $now = time();
+    $hdr = $b64(json_encode(['alg' => 'HS256', 'typ' => 'JWT']));
+    $pl = $b64(json_encode(['purpose' => 'design-studio-vault', 'user_id' => null, 'iat' => $now, 'exp' => $now + 120, 'aud' => 'decoinks-design-studio', 'iss' => 'decoinks-printshop']));
+    $token = "$hdr.$pl." . $b64(hash_hmac('sha256', "$hdr.$pl", $secret, true));
+    $names = [];
+    foreach (['customer', 'lead'] as $kind) {
+        $c = curl_init("$backend/artworks/studio/vault/facets?" . http_build_query(['token' => $token, 'entity_kind' => $kind]));
+        curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20]);
+        $j = json_decode((string)curl_exec($c), true); curl_close($c);
+        if (!isset($j['data']['customers']) || !is_array($j['data']['customers'])) { error_log("vault: entity kinds ($kind) unavailable"); return; }
+        $names[$kind] = array_values(array_filter(array_map(fn($x) => mb_strtolower(trim((string)($x['name'] ?? ''))), $j['data']['customers'])));
+    }
+    $db->beginTransaction();
+    $db->exec('DELETE FROM entity_kinds');
+    $ins = $db->prepare('INSERT OR IGNORE INTO entity_kinds(name_lower, kind) VALUES(?, ?)');
+    foreach (['customer', 'lead'] as $kind) foreach ($names[$kind] as $n) $ins->execute([$n, $kind]);
+    $db->commit();
+    vault_meta('kinds_at', time());
 }
 
 /** Printshop's row for one Nextcloud file, matched by path (its studio vault list, vault token). */
@@ -445,6 +491,63 @@ switch ($action) {
         $n = 0;
         foreach ($ids as $id) { save_props(file_row($id), $props); $n++; }
         out(['updated' => $n]);
+    }
+    case 'relabel': {
+        // Vault editing mode (CRM, owner 30 Nov 2026): the stage IS the name's type code, so
+        // marking a file renames it in Nextcloud, in its own folder. Overwrite is refused; a
+        // name that is not AW-<CLIENT>-<NNNN>-<TYPE> is skipped and left exactly as it is.
+        need_method('POST');
+        $b = body();
+        $code = strtoupper(trim((string)($b['code'] ?? '')));
+        if (!in_array($code, ['SRC', 'REF', 'WRK', 'FNL', 'FNLA', 'MOCK'], true)) out('Choose SRC, REF, WRK, FNL, FNLA or MOCK', 400);
+        $files = []; $skipped = [];
+        foreach (ids_from($b) as $id) {
+            $s = vault_db()->prepare('SELECT * FROM files WHERE fileid=?'); $s->execute([$id]);
+            if (!($r = $s->fetch())) { $skipped[] = ['id' => (string)$id, 'reason' => 'Not in the vault']; continue; }
+            $name = (string)$r['file_name'];
+            if ($r['kind'] === 'text') { $skipped[] = ['id' => (string)$id, 'file_name' => $name, 'reason' => 'A written reference stays REF']; continue; }
+            if (!preg_match('/^(.*?AW-[A-Z0-9]+-[0-9]{4,6}-)(' . TYPE_CODES . ')(?=[^A-Za-z]|$)/i', $name, $m)) {
+                $skipped[] = ['id' => (string)$id, 'file_name' => $name, 'reason' => 'Name is not AW-<CLIENT>-<NNNN>-<TYPE>']; continue;
+            }
+            $was = strtoupper($m[2]);
+            if ($was === $code) { $skipped[] = ['id' => (string)$id, 'file_name' => $name, 'reason' => "Already $code"]; continue; }
+            $newName = $m[1] . $code . substr($name, strlen($m[0]));
+            $dir = substr($r['path'], 0, strrpos($r['path'], '/'));
+            $to = "$dir/$newName";
+            $res = vault_request('MOVE', vault_dav_url($r['path']), null, ['Destination: ' . vault_dav_url($to), 'Overwrite: F'], 60);
+            if ($res['status'] === 412) { $skipped[] = ['id' => (string)$id, 'file_name' => $name, 'reason' => "$newName already exists in that folder"]; continue; }
+            if ($res['status'] === 404) { $skipped[] = ['id' => (string)$id, 'file_name' => $name, 'reason' => 'The file is no longer in Nextcloud']; continue; }
+            if (!in_array($res['status'], [201, 204], true)) { $skipped[] = ['id' => (string)$id, 'file_name' => $name, 'reason' => "Nextcloud answered {$res['status']}"]; continue; }
+            // Same fileid, new path: re-read it (with its dk: properties) so the row moves, not duplicates.
+            $pf = vault_request('PROPFIND', vault_dav_url($to), vault_propfind_body(), ['Depth: 0', 'Content-Type: application/xml'], 30);
+            $seen = false;
+            if ($pf['status'] === 207) vault_each_response((string)$pf['body'], function ($f) use (&$seen) { vault_upsert($f, (int)vault_meta('scan_id'), true); $seen = true; });
+            if (!$seen) {
+                $rec = vault_record(['fileid' => $r['fileid'], 'path' => $to, 'mime' => $r['mime'], 'size' => $r['size'], 'etag' => $r['etag'], 'modified' => $r['modified'], 'width' => $r['width'], 'height' => $r['height']]);
+                if ($rec) vault_db()->prepare('UPDATE files SET path=?, file_name=?, lifecycle=?, artwork_code=?, asset_type=?, status_base=?, production_base=?, version=? WHERE fileid=?')
+                    ->execute([$rec['path'], $rec['file_name'], $rec['lifecycle'], $rec['artwork_code'], $rec['asset_type'], $rec['status_base'], $rec['production_base'], $rec['version'], $r['fileid']]);
+            }
+            $files[] = ['id' => (string)$r['fileid'], 'from' => $name, 'to' => $newName, 'from_code' => $was, 'code' => $code, 'path_from' => $r['path'], 'path_to' => $to];
+        }
+        if ($files) vault_bump();
+        out(['updated' => count($files), 'skipped_count' => count($skipped), 'files' => $files, 'skipped' => $skipped]);
+    }
+    case 'delete': {
+        // Vault editing mode (CRM, owner 30 Nov 2026): delete for good from Leads 2.0 / the vault. Nextcloud's own
+        // trash bin keeps the file (Deleted files) for its retention period. The CRM bridge lets only admins call it.
+        need_method('POST');
+        $deleted = []; $failed = [];
+        foreach (ids_from(body()) as $id) {
+            $s = vault_db()->prepare('SELECT * FROM files WHERE fileid=?'); $s->execute([$id]);
+            if (!($r = $s->fetch())) { $failed[] = ['id' => (string)$id, 'error' => 'Not in the vault']; continue; }
+            $res = vault_request('DELETE', vault_dav_url($r['path']), null, [], 60);
+            if (in_array($res['status'], [204, 200, 404], true)) {
+                vault_db()->prepare('DELETE FROM files WHERE fileid=?')->execute([$id]);
+                $deleted[] = ['id' => (string)$id, 'file_name' => $r['file_name'], 'path' => $r['path']];
+            } else $failed[] = ['id' => (string)$id, 'file_name' => $r['file_name'], 'error' => "Nextcloud answered {$res['status']}"];
+        }
+        if ($deleted) vault_bump();
+        out(['deleted_count' => count($deleted), 'failed_count' => count($failed), 'deleted' => $deleted, 'failed' => $failed]);
     }
     case 'ref_save': {
         need_method('PUT');

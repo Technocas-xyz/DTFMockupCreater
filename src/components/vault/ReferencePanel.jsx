@@ -22,6 +22,17 @@ export function ReferencePanel({ row, onClose, onViewArtwork }) {
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
   }, [onClose]);
+  // The panel is a drawer over the page (owner, 1 Dec 2026): a click on the page around it closes it.
+  // A click on a table row is left alone, so it switches the drawer to that row instead.
+  useEffect(() => {
+    const away = e => {
+      const t = e.target;
+      if (!(t instanceof Element) || !t.closest('.avx-main') || t.closest('tbody tr')) return;
+      onClose();
+    };
+    document.addEventListener('mousedown', away);
+    return () => document.removeEventListener('mousedown', away);
+  }, [onClose]);
 
   const dirty = type !== row.ref_type || summary !== (row.summary || '') || themes !== (row.themes || []).join(', ') || text !== (row.customer_text || '');
   const save = async () => {

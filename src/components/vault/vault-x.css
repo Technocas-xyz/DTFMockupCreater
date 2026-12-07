@@ -1,6 +1,6 @@
 /* Ported verbatim from Printshop decoinks-frontend/src/styles/artwork-vault-x.css (2026-11-20). Keep in step with it; studio-only additions are at the end. */
 /* Artwork Vault (16 Nov 2026), drawn to the owner's mockup. */
-.avx { --b: #e2e8f2; --ink: #0f1d36; --mut: #5b6b86; --blue: #1d5fe8; --blue-d: #154cc4; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; align-items: start; color: var(--ink); min-width: 0; }
+.avx, .avx-modal { --b: #e2e8f2; --ink: #0f1d36; --mut: #5b6b86; --blue: #1d5fe8; --blue-d: #154cc4; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; align-items: start; color: var(--ink); min-width: 0; }
 .avx.with-panel { grid-template-columns: minmax(0, 1fr) 440px; gap: 18px; }
 .avx-main { display: grid; gap: 16px; min-width: 0; align-content: start; }
 .avx button, .avx select, .avx input { font-family: inherit; }
@@ -396,3 +396,24 @@
 .avx-refpick-item b { font-size: 11.5px; line-height: 1.25; overflow-wrap: anywhere; }
 .avx-refpick-item small { font-size: 11px; color: var(--mut); }
 .avx-modal-box.wide:has(.avx-refpick) { width: min(680px, 100%); max-height: 88vh; }
+
+/* Lead / Customer toggle beside the vault's name dropdown (Printshop, 29 Nov 2026), as in Vault Finalization. */
+.avx-who-wrap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.avx-who { display: inline-flex; padding: 3px; gap: 2px; background: #eef2f8; border: 1px solid var(--b); border-radius: 9px; flex: none; }
+.avx-who button { height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: #43526b; font-size: 13px; font-weight: 600; cursor: pointer; }
+.avx-who button.on { background: var(--blue); color: #fff; }
+.avx-who-wrap .avx-picker { flex: 1 1 200px; }
+
+/* The Import Files dialog sits outside .avx, so it gets the colour tokens itself; without them the Upload button was white on white (owner, 1 Dec 2026). */
+.avx-modal .avx-ref-save { background: var(--blue); color: #fff; }
+.avx-modal .avx-ref-save:disabled { background: #b9c6dc; color: #fff; }
+.avx-modal .avx-filelist li button { background: none; color: #5b6b86; width: 24px; height: 24px; padding: 0; }
+.avx-modal .avx-filelist li button:hover { background: #fde8e8; color: #b42318; }
+
+/* Details panel = a drawer over the page at every width (owner, 1 Dec 2026): it no longer takes a column,
+   so the search, cards, filters and table keep their full width. ✕, Esc, or a click on the page closes it.
+   The Output Vault keeps its own side column. */
+.avx.with-panel:not(.ov-art) { grid-template-columns: minmax(0, 1fr); }
+.avx:not(.ov-art) > .avx-panel { position: fixed; z-index: 60; top: 0; right: 0; bottom: 0; width: min(460px, 100vw); max-height: none; border: 0; border-left: 1px solid var(--b); border-radius: 0; box-shadow: -18px 0 40px #0f1d3640; animation: avx-drawer-in .18s ease-out; }
+.avx:not(.ov-art) > .avx-panel .avx-stage { border-radius: 0; }
+@keyframes avx-drawer-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }

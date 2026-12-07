@@ -70,6 +70,7 @@ export function ReferenceView({ category, onCategory, onViewArtwork, studio }) {
   const [orderType, setOrderType] = useState('');
   const [status, setStatus] = useState('');
   const [entity, setEntity] = useState('');
+  const [who, setWho] = useState('');
   const [refType, setRefType] = useState('');
   const [span, setSpan] = useState('all');
   const [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`);
@@ -85,7 +86,7 @@ export function ReferenceView({ category, onCategory, onViewArtwork, studio }) {
   useEffect(() => { const t = window.setTimeout(() => { setQ(search.trim()); setPage(1); }, 300); return () => window.clearTimeout(t); }, [search]);
 
   const range = useMemo(() => spanRange(span, from, to, today), [span, from, to, today]);
-  const base = useMemo(() => ({ search: q || undefined, entity_search: entity || undefined, from: range.from, to: range.to }), [q, entity, range]);
+  const base = useMemo(() => ({ search: q || undefined, entity_search: entity || undefined, entity_kind: who || undefined, from: range.from, to: range.to }), [q, entity, who, range]);
   const params = useMemo(() => ({ ...base, order_type: orderType || undefined, status: status || undefined, ref_type: refType || undefined, sort: asc ? 'added_asc' : 'added_desc', page, limit }),
     [base, orderType, status, refType, asc, page, limit]);
   const list = useLoad(() => listReferences(params), [JSON.stringify(params)]);
@@ -97,7 +98,7 @@ export function ReferenceView({ category, onCategory, onViewArtwork, studio }) {
   const allTicked = rows.length > 0 && rows.every(r => picked.has(refKey(r)));
   const tick = k => setPicked(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const pick = c => { onCategory(c); setPage(1); };
-  const clear = () => { setSearch(''); setQ(''); setOrderType(''); setStatus(''); setEntity(''); setRefType(''); setSpan('all'); setFrom(`${today.slice(0, 4)}-01-01`); setTo(today); setPage(1); };
+  const clear = () => { setSearch(''); setQ(''); setOrderType(''); setStatus(''); setEntity(''); setWho(''); setRefType(''); setSpan('all'); setFrom(`${today.slice(0, 4)}-01-01`); setTo(today); setPage(1); };
   const asAsset = r => (r && r.asset_id ? { ...r, id: r.asset_id } : undefined);
   const tickedFiles = rows.filter(r => picked.has(refKey(r)) && r.kind === 'file').map(asAsset);
   const viewStudio = { ...studio, selection: tickedFiles, onDone: () => setPicked(new Set()) };
@@ -127,7 +128,8 @@ export function ReferenceView({ category, onCategory, onViewArtwork, studio }) {
             <option value="">All Order Types</option><option value="dtf">DTF Transfers</option><option value="apparel">Custom Apparel</option><option value="gangsheet">Gangsheet</option></select><ChevronDown size={15} /></span></label>
           <label><span>Status</span><span className="avx-sel"><select value={status} onChange={e => { setStatus(e.target.value); setPage(1); }} aria-label="Status">
             <option value="">All Statuses</option>{STATUSES.map(s => <option key={s}>{s}</option>)}</select><ChevronDown size={15} /></span></label>
-          <div className="avx-field"><span>Lead / Customer</span><EntityPicker boxed filters={{ category: 'reference', search: q || undefined, from: range.from, to: range.to }} value={entity} onChange={v => { setEntity(v); setPage(1); }} /></div>
+          <div className="avx-field"><span>Lead / Customer</span><EntityPicker boxed filters={{ category: 'reference', search: q || undefined, from: range.from, to: range.to }} value={entity} onChange={v => { setEntity(v); setPage(1); }}
+            kind={who} onKind={k => { setWho(k); setPage(1); }} /></div>
           <label><span>Reference Type</span><span className="avx-sel"><select value={refType} onChange={e => { setRefType(e.target.value); setPage(1); }} aria-label="Reference type">
             <option value="">All types</option>{TYPES.map(t => <option key={t} value={t}>{REF_TYPE_LABEL[t]}</option>)}</select><ChevronDown size={15} /></span></label>
           <button type="button" className={cn('avx-link', more && 'on')} onClick={() => setMore(v => !v)} aria-expanded={more}><SlidersHorizontal size={17} />More Filters</button>

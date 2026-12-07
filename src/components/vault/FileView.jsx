@@ -56,10 +56,11 @@ const FORMATS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'pdf', 'svg', 'psd', 'ai',
 const LAST_N = [7, 14, 30, 60, 90, 180, 365];
 
 /** The request a file screen sends for its filters (exported for the tests). */
-export function viewParams({ view, q, entity, status, qa, range, format, asc, page, limit, customer, folder }) {
+export function viewParams({ view, q, entity, who, status, qa, range, format, asc, page, limit, customer, folder }) {
   const filters = {
     search: q || undefined, entity_search: entity || undefined, status: status ? statusValue(status) : undefined, qa: qa || undefined,
     from: range.from, to: range.to, entity_key: customer || undefined, folder: folder || undefined,
+    entity_kind: who || undefined,
   };
   return { filters, params: { ...filters, category: view, format: format || undefined, sort: asc ? 'added_asc' : 'added_desc', page, limit } };
 }
@@ -76,6 +77,7 @@ export function FileView({ view, category, onCategory, seed, studio }) {
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
   const [entity, setEntity] = useState('');
+  const [who, setWho] = useState('');
   // Customer and folder are kept by VaultScreen: they survive switching views and tell Upload where to file.
   const customer = studio.customer || ''; const setCustomer = studio.setCustomer;
   const folder = studio.folder || ''; const setFolder = studio.setFolder;
@@ -98,8 +100,8 @@ export function FileView({ view, category, onCategory, seed, studio }) {
   useEffect(() => { setPicked(new Set()); setActive(null); setPage(1); }, [view]);
 
   const range = useMemo(() => dateRange(mode, lastN, from, to, today), [mode, lastN, from, to, today]);
-  const { filters, params } = useMemo(() => viewParams({ view, q, entity, status, qa, range, format, asc, page, limit, customer, folder }),
-    [view, q, entity, status, qa, range, format, asc, page, limit, customer, folder]);
+  const { filters, params } = useMemo(() => viewParams({ view, q, entity, who, status, qa, range, format, asc, page, limit, customer, folder }),
+    [view, q, entity, who, status, qa, range, format, asc, page, limit, customer, folder]);
   const list = useLoad(() => listView(params), [JSON.stringify(params)]);
   const stats = useLoad(() => viewStats(filters), [JSON.stringify(filters)]);
   const rows = list.data?.rows ?? [];
@@ -111,7 +113,7 @@ export function FileView({ view, category, onCategory, seed, studio }) {
   const ticked = rows.filter(r => picked.has(r.id));
   const pick = c => { onCategory(c); setPage(1); };
   const reset = () => setPage(1);
-  const clear = () => { setSearch(''); setQ(''); setEntity(''); setCustomer(''); setFolder(''); setFormat(''); setStatus(''); setQa(''); setMode('custom'); setFrom(`${today.slice(0, 4)}-01-01`); setTo(today); setPage(1); };
+  const clear = () => { setSearch(''); setQ(''); setEntity(''); setWho(''); setCustomer(''); setFolder(''); setFormat(''); setStatus(''); setQa(''); setMode('custom'); setFrom(`${today.slice(0, 4)}-01-01`); setTo(today); setPage(1); };
   // Sizes the server had not read yet are read in the background as rows are listed: look again a few times.
   const missing = rows.some(r => isImageFile(r) && !r.width_px);
   const [looks, setLooks] = useState(0);
@@ -158,7 +160,8 @@ export function FileView({ view, category, onCategory, seed, studio }) {
         <CategoryTabs category={category} onPick={pick} />
 
         <div className="avx-filters">
-          <div className="avx-field"><span>Lead / Customer</span><EntityPicker boxed filters={{ ...filters, entity_search: undefined, entity_key: undefined, folder: undefined, category: view }} value={entity} onChange={v => { setEntity(v); reset(); }} /></div>
+          <div className="avx-field"><span>Lead / Customer</span><EntityPicker boxed filters={{ ...filters, entity_search: undefined, entity_kind: undefined, entity_key: undefined, folder: undefined, category: view }} value={entity} onChange={v => { setEntity(v); reset(); }}
+            kind={who} onKind={k => { setWho(k); reset(); }} /></div>
           <FacetFilters filters={{ category: view }} customer={customer} folder={folder} onCustomer={k => { setCustomer(k); setFolder(''); reset(); }} onFolder={f => { setFolder(f); reset(); }} />
           <label><span>{cfg.formatLabel}</span><span className="avx-sel"><select value={format} onChange={e => { setFormat(e.target.value); reset(); }} aria-label="Format">
             <option value="">All formats</option>{FORMATS.map(f => <option key={f} value={f}>{f.toUpperCase()}</option>)}</select><ChevronDown size={15} /></span></label>

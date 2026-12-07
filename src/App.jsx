@@ -23,6 +23,7 @@ import LayerPanel from './components/LayerPanel';
 import { TSHIRT_SIZES, TSHIRT_COLORS, SIZE_ORDER } from './constants/tshirtSizes';
 import { GARMENTS_API, SERVE_IMAGE_URL, detectApiBase, getGarmentsUrl, getServeImageUrl } from './utils/apiConfig';
 import './App.css';
+import SaveTargetDialog from './components/vault/SaveTargetDialog';
 
 function App() {
   // ─── AUTH STATE ─────────────────────────────────────────────────────────────
@@ -62,6 +63,7 @@ function App() {
   const [studioFileName, setStudioFileName] = useState('artwork.png');
   const [studioSaving, setStudioSaving] = useState(false);
   const [studioMessage, setStudioMessage] = useState('');
+  const [saveTargetOpen, setSaveTargetOpen] = useState(false);
 
   // Vault selection on its way to a new task, and the artwork a task is
   // currently checking back out of the vault into the editor.
@@ -237,6 +239,8 @@ function App() {
   const SAVE_STAGES = {
     bgremover: { kind: 'WRK', label: 'Save WRK', folder: 'Artworks' },
     mockupv2: { kind: 'MU', label: 'Save MU', folder: 'Mockups' },
+    // Mockup Preview (OLD) — same design canvas, same MU save (owner, 2 Dec 2026).
+    orders: { kind: 'MU', label: 'Save MU', folder: 'Mockups' },
     gangsheet: { kind: 'GS', label: 'Save GS', folder: 'Gangsheets' },
   };
 
@@ -261,9 +265,9 @@ function App() {
     return `studio-output.${ext}`;
   };
 
-  const postSave = async (apiBase, kind, blob) => {
+  const postSave = async (apiBase, kind, blob, token) => {
     const form = new FormData();
-    form.append('token', studioToken);
+    form.append('token', token);
     form.append('kind', kind);
     form.append('file', new File([blob], uploadName(blob), { type: blob.type || 'image/png' }));
     const response = await fetch(`${apiBase}/central-artwork.php?action=save`, { method: 'POST', body: form });
@@ -272,9 +276,11 @@ function App() {
     return payload.data;
   };
 
-  const saveStudioOutput = async () => {
+  // `pickedToken`: the save token from SaveTargetDialog, when the tool was not opened from the Vault.
+  const saveStudioOutput = async (pickedToken) => {
     const stage = SAVE_STAGES[currentPage];
-    if (!stage || !studioToken || studioSaving) return;
+    const token = typeof pickedToken === 'string' ? pickedToken : studioToken;
+    if (!stage || !token || studioSaving) return;
     setStudioSaving(true);
     setStudioMessage(`Saving ${stage.kind} to ${stage.folder}…`);
     try {
@@ -286,7 +292,7 @@ function App() {
         if (!sheets.length) throw new Error('Add artwork to the gang sheet first');
         const names = [];
         for (const blob of sheets) {
-          const saved = await postSave(apiBase, 'GS', blob);
+          const saved = await postSave(apiBase, 'GS', blob, token);
           setStudioToken(saved.studio_token);
           setStudioFileName(saved.file_name);
           names.push(saved.file_name);
@@ -306,7 +312,7 @@ function App() {
           : 'Open an artwork from the Vault first');
       }
       const blob = source instanceof Blob ? source : await fetch(source).then(r => r.blob());
-      const saved = await postSave(apiBase, stage.kind, blob);
+      const saved = await postSave(apiBase, stage.kind, blob, token);
       setStudioToken(saved.studio_token);
       setStudioFileName(saved.file_name);
       setStudioMessage(`Saved: ${saved.file_name}`);
@@ -1048,13 +1054,25 @@ function App() {
         )}
         {/* The save bar belongs to the tool that produces the file — it used to
             follow the user onto every page, including User Management. */}
-        {studioToken && SAVE_STAGES[currentPage] && (
+        {/* Without a Vault hand-off the button asks for the customer and design first (SaveTargetDialog). */}
+        {SAVE_STAGES[currentPage] && (
           <div style={{position:'fixed',right:24,bottom:24,zIndex:50,display:'flex',alignItems:'center',gap:10,background:'#fff',padding:'10px 12px',borderRadius:10,boxShadow:'0 8px 30px rgba(15,23,42,.18)'}}>
             {studioMessage && <span style={{fontSize:12,color:'#475569',maxWidth:360}}>{studioMessage}</span>}
-            <button onClick={saveStudioOutput} disabled={studioSaving} className="btn-primary">
+            <button onClick={() => (studioToken ? saveStudioOutput() : setSaveTargetOpen(true))} disabled={studioSaving} className="btn-primary"
+              title={studioToken ? `Save into ${studioFileName || 'this artwork'}'s customer folder` : 'Choose the customer and design to save into'}>
               {studioSaving ? 'Saving…' : SAVE_STAGES[currentPage].label}
             </button>
           </div>
+        )}
+        {saveTargetOpen && SAVE_STAGES[currentPage] && (
+          <SaveTargetDialog stage={SAVE_STAGES[currentPage]} presetCustomer={sharedArtwork?.customerName || ''}
+            onClose={() => setSaveTargetOpen(false)}
+            onPicked={(token, fileName) => {
+              setSaveTargetOpen(false);
+              setStudioToken(token);
+              setStudioFileName(fileName);
+              saveStudioOutput(token);
+            }} />
         )}
       </main>
     </div>

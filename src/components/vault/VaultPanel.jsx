@@ -64,6 +64,17 @@ export function VaultPanel({ asset: given, variant = 'general', studio, onClose,
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
   }, [onClose]);
+  // The panel is a drawer over the page (owner, 1 Dec 2026): a click on the page around it closes it.
+  // A click on a table row is left alone, so it switches the drawer to that row instead.
+  useEffect(() => {
+    const away = e => {
+      const t = e.target;
+      if (!(t instanceof Element) || !t.closest('.avx-main') || t.closest('tbody tr')) return;
+      onClose();
+    };
+    document.addEventListener('mousedown', away);
+    return () => document.removeEventListener('mousedown', away);
+  }, [onClose]);
 
   const detail = useLoad(() => assetDetail(given.id), [given.id]);
   const asset = { ...given, ...(detail.data || {}), ...saved };

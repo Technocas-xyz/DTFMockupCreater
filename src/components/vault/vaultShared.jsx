@@ -234,10 +234,12 @@ function usePopover() {
  * a date range first narrows this list to the folders worked on in those days. Type to search.
  * `value` is the chosen name; it filters through entity_search.
  */
-export function EntityPicker({ filters, value, onChange, boxed }) {
+const KIND_ALL = { '': 'All leads & customers', lead: 'All leads', customer: 'All customers' };
+export function EntityPicker({ filters, value, onChange, boxed, kind, onKind }) {
+  const who = kind || '';
   const { open, setOpen, box } = usePopover();
   const [term, setTerm] = useState('');
-  const { data, isLoading } = useLoad(() => getJson('facets', filters), [JSON.stringify(filters)]);
+  const { data, isLoading } = useLoad(() => getJson('facets', { ...filters, entity_kind: who || undefined }), [JSON.stringify(filters), who]);
   const people = React.useMemo(() => {
     const byName = new Map();
     for (const c of data?.customers || []) {
@@ -255,23 +257,36 @@ export function EntityPicker({ filters, value, onChange, boxed }) {
   const shown = t ? people.filter(p => p.name.toLowerCase().includes(t)) : people;
   const pick = v => { onChange(v); setOpen(false); setTerm(''); };
   const day = iso => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
-  return (
+  const picker = (
     <div className={cn('avx-picker', boxed && 'boxed')} ref={box}>
       <button type="button" className={cn('avx-picker-btn', value && 'set')} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(v => !v)}>
-        <span>{value || `All leads & customers${people.length ? ` (${people.length})` : ''}`}</span><ChevronDown size={15} />
+        <span>{value || `${KIND_ALL[who]}${people.length ? ` (${people.length})` : ''}`}</span><ChevronDown size={15} />
       </button>
       {open && <div className="avx-pop avx-picker-pop" role="listbox">
         <label className="avx-picker-search"><Search size={16} /><input autoFocus value={term} onChange={e => setTerm(e.target.value)} placeholder="Search a name…" aria-label="Search leads and customers" /></label>
         <div className="avx-picker-list">
-          <button type="button" role="option" aria-selected={!value} className={cn(!value && 'on')} onClick={() => pick('')}><b>All leads & customers</b></button>
+          <button type="button" role="option" aria-selected={!value} className={cn(!value && 'on')} onClick={() => pick('')}><b>{KIND_ALL[who]}</b></button>
           {isLoading && !people.length && <p className="avx-picker-note">Loading…</p>}
-          {!isLoading && !shown.length && <p className="avx-picker-note">{t ? 'No name matches' : 'No customers in these dates'}</p>}
+          {!isLoading && !shown.length && <p className="avx-picker-note">{t ? 'No name matches' : `No ${who === 'lead' ? 'leads' : 'customers'} in these dates`}</p>}
           {shown.slice(0, 300).map(p => (
             <button key={p.name} type="button" role="option" aria-selected={value === p.name} className={cn(value === p.name && 'on')} onClick={() => pick(p.name)}>
               <b>{p.name}</b><small>{`${p.files} file${p.files === 1 ? '' : 's'}${p.last ? ` · ${day(p.last)}` : ''}`}</small>
             </button>))}
         </div>
       </div>}
+    </div>
+  );
+  if (!onKind) return picker;
+  // A lead's or customer's name belongs to that list only, so switching lets the chosen name go (Printshop, 29 Nov 2026).
+  return (
+    <div className="avx-who-wrap">
+      <div className="avx-who" role="group" aria-label="Lead or customer">
+        {[['', 'All'], ['lead', 'Lead'], ['customer', 'Customer']].map(([k, label]) => (
+          <button key={k || 'all'} type="button" className={cn(who === k && 'on')} aria-pressed={who === k}
+            title={k === 'lead' ? 'Files linked to a lead and to no customer' : k === 'customer' ? 'Files linked to a customer' : 'Leads and customers'}
+            onClick={() => { if (who !== k) { onKind(k); onChange(''); } }}>{label}</button>))}
+      </div>
+      {picker}
     </div>
   );
 }

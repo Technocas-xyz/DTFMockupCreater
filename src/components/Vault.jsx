@@ -80,6 +80,17 @@ function blobToDataUrl(blob) {
   });
 }
 
+function timeAgo(value) {
+  if (!value) return '';
+  const days = Math.floor((Date.now() - new Date(value).getTime()) / 86400000);
+  if (!Number.isFinite(days)) return '';
+  if (days < 1) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days < 30) return `${days}d ago`;
+  if (days < 365) return `${Math.floor(days / 30)}mo ago`;
+  return `${Math.floor(days / 365)}y ago`;
+}
+
 // A searchable picker — 400+ customers is far too many for a row of tabs.
 function CustomerPicker({ customers, value, onChange }) {
   const [open, setOpen] = useState(false);
@@ -124,11 +135,13 @@ function CustomerPicker({ customers, value, onChange }) {
                 All customers
               </button>
             </li>
+            {!term.trim() && matches.length > 0 && <li className="vault-picker-group">Most recent activity first</li>}
             {matches.map(customer => (
               <li key={customer.key}>
                 <button type="button" className={value === customer.key ? 'active' : ''} onClick={() => { onChange(customer.key); setOpen(false); }}>
                   <span className="vault-picker-name">{customer.name}</span>
                   {customer.reference && <span className="vault-picker-ref">{customer.reference}</span>}
+                  {customer.last_at && <span className="vault-picker-ago">{timeAgo(customer.last_at)}</span>}
                   <span className="vault-picker-count">{customer.files}</span>
                 </button>
               </li>
@@ -555,23 +568,41 @@ function Vault({ onOpenAsset, onSendToTasks }) {
         {activeFilters && <button type="button" className="vault-btn vault-btn-ghost" onClick={resetFilters}>Clear</button>}
       </div>
 
-      <div className="vault-tabs">
-        <button type="button" className={!folder ? 'active' : ''} onClick={() => { setFolder(''); setPage(1); }}>
-          All folders <span>{total}</span>
-        </button>
-        {/* Empty folders stay on the strip: a customer's Mockups folder exists
-            in Nextcloud whether or not anything has been put in it yet. */}
-        {facets.folders.map(item => (
-          <button
-            key={item.key}
-            type="button"
-            className={`${folder === item.key ? 'active' : ''} ${item.files ? '' : 'is-empty'}`}
-            onClick={() => { setFolder(item.key); setPage(1); }}
-          >
-            {item.key} <span>{item.files}</span>
-          </button>
-        ))}
-      </div>
+      {customer ? (
+        <div className="vault-folders">
+          <div className="vault-folders-head">
+            <strong>{facets.customers.find(c => c.key === customer)?.name || customer}</strong>
+            <span>{total} files</span>
+          </div>
+          <div className="vault-tabs">
+            <button type="button" className={!folder ? 'active' : ''} onClick={() => { setFolder(''); setPage(1); }}>
+              All folders <span>{total}</span>
+            </button>
+            {/* Empty folders stay on the strip: a customer's Mockups folder exists
+                in Nextcloud whether or not anything has been put in it yet. */}
+            {[...facets.folders]
+              .sort((a, b) => {
+                const ao = /^ord/i.test(a.key), bo = /^ord/i.test(b.key);
+                if (ao !== bo) return ao ? 1 : -1;
+                return a.key.localeCompare(b.key, undefined, { numeric: true });
+              })
+              .map((item, idx, list) => (
+                <React.Fragment key={item.key}>
+                  {/^ord/i.test(item.key) && (idx === 0 || !/^ord/i.test(list[idx - 1].key)) && <i className="vault-tabs-sep">Orders</i>}
+                  <button
+                    type="button"
+                    className={`${folder === item.key ? 'active' : ''} ${item.files ? '' : 'is-empty'}`}
+                    onClick={() => { setFolder(item.key); setPage(1); }}
+                  >
+                    {item.key} <span>{item.files}</span>
+                  </button>
+                </React.Fragment>
+              ))}
+          </div>
+        </div>
+      ) : (
+        <div className="vault-folders-hint">Select a customer to browse their folders — or search above.</div>
+      )}
 
       {error && <div className="vault-error">{error}</div>}
 
