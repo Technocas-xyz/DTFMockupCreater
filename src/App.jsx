@@ -8,6 +8,7 @@ import MultiSizePreview from './components/MultiSizePreview';
 import ContrastChecker from './components/ContrastChecker';
 import QADefectAnalysis from './components/QADefectAnalysis';
 import BGRemover from './components/BGRemover';
+import PrintReady from './components/PrintReady';
 import GarmentManager from './components/GarmentManager';
 import GangSheet from './components/GangSheet';
 import AIArtworkLab from './components/AIArtworkLab';
@@ -230,6 +231,7 @@ function App() {
   // GS. Every save is a new numbered version — nothing is ever overwritten.
   const SAVE_STAGES = {
     bgremover: { kind: 'WRK', label: 'Save WRK', folder: 'Artworks' },
+    printready: { kind: 'FNL', label: 'Save FNL', folder: 'final files' },
     mockupv2: { kind: 'MU', label: 'Save MU', folder: 'Mockups' },
     gangsheet: { kind: 'GS', label: 'Save GS', folder: 'Gangsheets' },
   };
@@ -251,7 +253,7 @@ function App() {
   // The upload's extension decides the saved file's extension, so a PNG export
   // taken from a .ai source must not be named ".ai".
   const uploadName = (blob) => {
-    const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[blob.type] || 'png';
+    const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/tiff': 'tif' }[blob.type] || 'png';
     return `studio-output.${ext}`;
   };
 
@@ -322,7 +324,7 @@ function App() {
           email: 'dev@localhost',
           full_name: 'Local Developer',
           role: 'superadmin',
-          page_access: ['vault','bgremover','qa','orders','garments','gangsheet','gscalc','gsoptimize','contrast','ailab','users','mockupv2','batch','garment-types'],
+          page_access: ['vault','bgremover','printready','qa','orders','garments','gangsheet','gscalc','gsoptimize','contrast','ailab','users','mockupv2','batch','garment-types'],
         };
         if (active) { setAuthUser(devUser); setAuthToken('dev-token'); setAuthLoading(false); }
         return;
@@ -424,7 +426,7 @@ function App() {
   // the editor and the task list used to land on "You don't have access to this
   // page" with a perfectly usable sidebar beside it. Follow the sidebar's own
   // order and open the first page this person is allowed to see.
-  const PAGE_ORDER = ['tasks', 'vault', 'bgremover', 'mockupv2', 'gangsheet', 'garments', 'batch', 'gscalc', 'gsoptimize', 'qa', 'contrast', 'ailab', 'orders', 'garment-types', 'users'];
+  const PAGE_ORDER = ['tasks', 'vault', 'bgremover', 'printready', 'mockupv2', 'gangsheet', 'garments', 'batch', 'gscalc', 'gsoptimize', 'qa', 'contrast', 'ailab', 'orders', 'garment-types', 'users'];
   useEffect(() => {
     if (!authUser || !authVerified || hasPageAccess(currentPage)) return;
     const landing = PAGE_ORDER.find(hasPageAccess);
@@ -687,6 +689,17 @@ function App() {
           onSendToQA={sendToQA}
           onSendToMockup={sendToMockup}
           onArtworkChange={setArtwork}
+        />
+      );
+    }
+
+    if (currentPage === 'printready') {
+      return (
+        <PrintReady
+          sharedArtwork={sharedArtwork}
+          currentArtwork={artwork}
+          onArtworkChange={setArtwork}
+          onSendToMockup={sendToMockup}
         />
       );
     }
