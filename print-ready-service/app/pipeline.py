@@ -51,14 +51,36 @@ def run(job_dir, src_path, opts, filename, report):
         raise ValueError(f"The image is {w * h / 1e6:.0f} MP; this server accepts up to {config.MAX_INPUT_MP:g} MP.")
     rgba, meta = load_image(src_path)
     insp = inspect(rgba, meta)
+    report.step("inspect", "warn" if insp["warnings"] else "done", insp)
+
+    # Trim empty transparent margins, so the print size applies to the artwork.
+    trim = None
+    if opts.trim and insp["transparency"]["alpha_used"]:
+        visible = rgba[..., 3] >= 8          # below this nothing reaches the film
+        rows = np.flatnonzero(visible.any(axis=1))
+        cols = np.flatnonzero(visible.any(axis=0))
+        if rows.size and (rows[0] > 0 or cols[0] > 0 or rows[-1] < h - 1 or cols[-1] < w - 1):
+            y0, y1, x0, x1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+            rgba = np.ascontiguousarray(rgba[y0:y1, x0:x1])
+            trim = {"from_px": [w, h], "to_px": [x1 - x0, y1 - y0],
+                    "removed_px": {"left": x0, "top": y0, "right": w - x1, "bottom": h - y1}}
+            w, h = x1 - x0, y1 - y0
+
     preview_png(rgba, job_dir / "preview-before.png", config.PREVIEW_MAX_SIDE)
     report.file("preview_before", "preview-before.png")
-    report.step("inspect", "warn" if insp["warnings"] else "done", insp)
 
     # ── 6. Print sizing (planned now, applied at the resample) ──
     ai = upscale.status() if opts.upscale != "off" else {"available": False, "error": "turned off"}
     plan = sizing.plan(w, h, opts, ai["available"])
     plan["ai_engine"] = ai
+    plan["trim"] = trim
+    if trim:
+        r = trim["removed_px"]
+        plan["notes"].insert(0, f"Trimmed empty transparent margins ({trim['from_px'][0]}×{trim['from_px'][1]} → "
+                                f"{w}×{h}px; left {r['left']}, top {r['top']}, right {r['right']}, bottom {r['bottom']}), "
+                                "so the size below is the size of the artwork itself.")
+    elif opts.trim and insp["transparency"]["alpha_used"]:
+        plan["notes"].insert(0, "The artwork already fills the canvas; nothing to trim.")
     report.step("sizing", "warn" if plan["warnings"] else "done", plan)
     tw, th = plan["target_px"]
     out_ppi = plan["output_ppi"]
@@ -114,7 +136,7 @@ def run(job_dir, src_path, opts, filename, report):
 
     # ── 7. DTF ──
     report.step("dtf", "running")
-    alpha_out, underbase, parts, dtf_report = dtf.prepare(rgb, alpha_out, opts, out_ppi)
+    alpha_out, underbase, parts, dtf_report = dtf.prepare(rgb, alpha_out, opts, out_ppi, trimmed=trim is not None)
     report.step("dtf", {"pass": "done", "warn": "warn", "fail": "failed"}[dtf_report["status"]], dtf_report)
 
     # ── 8. Export ──

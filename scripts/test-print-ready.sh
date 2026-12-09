@@ -113,6 +113,30 @@ if [ -n "$APP_ID" ]; then
     }
     exit(0);' && pass "app reaches print-ready with its token" || fail "app cannot reach print-ready (network or token problem)"
   $DC exec -T app php -l /var/www/html/api/print-ready.php 2>&1 | sed 's/^/  /'
+
+  # QA button: the app container calls the PhotoCraft QA API with its key.
+  if [ -n "$($DC exec -T app sh -c 'printf %s "$PHOTOCRAFT_QA_KEY"' 2>/dev/null)" ]; then
+    pass "PHOTOCRAFT_QA_KEY set in app"
+    $DC exec -T print-ready python -c "
+import sys, io, numpy as np; from PIL import Image
+a=np.zeros((300,300,4),np.uint8); a[50:250,50:250]=(200,40,60,255)
+b=io.BytesIO(); Image.fromarray(a).save(b,'PNG',dpi=(300,300)); sys.stdout.buffer.write(b.getvalue())" \
+      | $DC exec -T app sh -c 'cat > /tmp/qa-probe.png'
+    $DC exec -T app php -r '
+      $c = curl_init(getenv("PHOTOCRAFT_QA_URL"));
+      curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_POST => true, CURLOPT_TIMEOUT => 120,
+        CURLOPT_HTTPHEADER => ["X-API-Key: " . getenv("PHOTOCRAFT_QA_KEY")],
+        CURLOPT_POSTFIELDS => ["file" => new CURLFile("/tmp/qa-probe.png", "image/png", "qa-probe.png")]]);
+      $b = curl_exec($c); $s = curl_getinfo($c, CURLINFO_RESPONSE_CODE); $e = curl_error($c);
+      @unlink("/tmp/qa-probe.png");
+      echo "  QA API → HTTP $s" . ($e ? " ($e)" : "") . "\n";
+      $d = json_decode((string)$b, true);
+      if ($s == 200 && isset($d["score"])) { echo "  score {$d["score"]} band {$d["band"]}, " . count($d["checks"] ?? []) . " checks\n"; exit(0); }
+      echo "  BODY: " . substr((string)$b, 0, 300) . "\n"; exit(1);' \
+      && pass "QA API reachable with the configured key" || fail "QA API call failed (URL, key or network)"
+  else
+    fail "PHOTOCRAFT_QA_KEY is empty — add it to .env and run: $DC up -d app"
+  fi
   $DC exec -T app sh -c 'grep -l "Print Ready" /var/www/html/assets/*.js >/dev/null 2>&1' \
     && pass "frontend bundle contains the Print Ready page" \
     || fail "deployed frontend has no Print Ready page (app image not rebuilt?)"

@@ -10,6 +10,7 @@
 //   GET  ?action=status&id=<job>       progress and step reports
 //   GET  ?action=file&id=<job>&name=…  a result file or preview (streamed)
 //   POST ?action=delete&id=<job>
+//   POST ?action=qa&id=<job>&name=…     PhotoCraft QA report for a result PNG
 
 require_once __DIR__ . '/auth-helpers.php';
 
@@ -32,7 +33,7 @@ $token = trim(getenv('PRINT_READY_TOKEN') ?: '');
 $action = $_GET['action'] ?? '';
 $jobId = $_GET['id'] ?? '';
 
-if (in_array($action, ['status', 'file', 'delete'], true) && !preg_match('/^[0-9a-f]{32}$/', $jobId)) {
+if (in_array($action, ['status', 'file', 'delete', 'qa'], true) && !preg_match('/^[0-9a-f]{32}$/', $jobId)) {
     prFail(400, 'Invalid job id');
 }
 
@@ -98,6 +99,65 @@ if ($action === 'create') {
         'options' => $options,
         'file' => new CURLFile($_FILES['file']['tmp_name'], $_FILES['file']['type'] ?: 'application/octet-stream', $name),
     ], 300);
+}
+
+// ── QA of a finished print-ready file ──
+// The file is fetched from the print-ready service and sent to the PhotoCraft
+// QA API here on the server, so the (often 10–50 MB) PNG never travels back
+// through the browser and the QA key never leaves the server.
+if ($action === 'qa') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') prFail(405, 'POST required');
+    $name = $_GET['name'] ?? '';
+    if (!preg_match('/^[A-Za-z0-9._-]{1,140}\.png$/', $name)) prFail(400, 'Invalid file name');
+    $qaUrl = trim(getenv('PHOTOCRAFT_QA_URL') ?: 'https://photocraft.31-97-110-197.sslip.io/qa-test/api/v1/qa/print-ready');
+    $qaKey = trim(getenv('PHOTOCRAFT_QA_KEY') ?: '');
+    if ($qaKey === '') prFail(500, 'QA is not configured on this server (PHOTOCRAFT_QA_KEY is missing)');
+    set_time_limit(600);
+
+    $tmp = tempnam(sys_get_temp_dir(), 'prqa');
+    $fh = fopen($tmp, 'wb');
+    $curl = curl_init("$base/jobs/$jobId/files/" . rawurlencode($name));
+    curl_setopt_array($curl, [
+        CURLOPT_HTTPHEADER => prHeaders($token),
+        CURLOPT_FILE => $fh,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 300,
+        CURLOPT_FAILONERROR => true,
+    ]);
+    $ok = curl_exec($curl);
+    $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+    $error = curl_error($curl);
+    curl_close($curl);
+    fclose($fh);
+    if (!$ok) { @unlink($tmp); prFail($status === 404 ? 404 : 502, 'The print-ready file could not be read' . ($error ? ": $error" : '')); }
+
+    $curl = curl_init($qaUrl);
+    curl_setopt_array($curl, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST => true,
+        CURLOPT_HTTPHEADER => ['X-API-Key: ' . $qaKey, 'Accept: application/json'],
+        CURLOPT_POSTFIELDS => ['file' => new CURLFile($tmp, 'image/png', $name)],
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT => 300,
+    ]);
+    $body = curl_exec($curl);
+    $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+    $error = curl_error($curl);
+    curl_close($curl);
+    @unlink($tmp);
+
+    if ($body === false) prFail(502, 'The QA service is not reachable' . ($error ? ": $error" : ''));
+    $data = json_decode($body, true);
+    if ($status >= 400 || !is_array($data)) {
+        $detail = is_array($data) ? ($data['detail'] ?? $data['error'] ?? null) : null;
+        if (is_array($detail)) $detail = json_encode($detail);
+        // A rejected key is this server's configuration, not the user's session.
+        prFail($status === 401 || $status === 403 ? 502 : ($status ?: 502),
+            'QA service: ' . ($detail ?: "HTTP $status"));
+    }
+    header('Content-Type: application/json');
+    echo $body;
+    exit;
 }
 
 if ($action === 'file') {

@@ -63,12 +63,25 @@ def run(rgba, tmp_path, name="art.png", **opts):
     return result, rec, out
 
 
+def _content_bbox(rgba):
+    a = rgba[..., 3] >= 8
+    rows, cols = np.flatnonzero(a.any(1)), np.flatnonzero(a.any(0))
+    return cols[0], rows[0], cols[-1] + 1, rows[-1] + 1
+
+
 def test_default_size_and_validation(tmp_path):
-    result, rec, out = run(make_artwork(400), tmp_path, upscale="off")
+    src = make_artwork(400)
+    x0, y0, x1, y1 = _content_bbox(src)
+    result, rec, out = run(src, tmp_path, upscale="off")
     o = result["output"]
+    # The ARTWORK is 10.75" wide (empty margins trimmed), height proportional.
     assert o["width_px"] == round(10.75 * 300)
-    assert o["height_px"] == round(10.75 * 300)          # square artwork
+    assert o["height_px"] == round(10.75 * 300 * (y1 - y0) / (x1 - x0))
+    assert o["width_in"] == 10.75
     assert out.shape == (o["height_px"], o["width_px"], 4)
+    bx0, by0, bx1, by1 = _content_bbox(out)
+    assert bx0 == 0 and by0 == 0 and bx1 == o["width_px"] and by1 == o["height_px"]
+    assert rec.steps["sizing"][1]["trim"]["to_px"] == [x1 - x0, y1 - y0]
     assert o["valid"]
     with Image.open(tmp_path / rec.files["png"]) as im:
         assert abs(im.info["dpi"][0] - 300) < 0.6
@@ -78,7 +91,7 @@ def test_default_size_and_validation(tmp_path):
 
 def test_black_outline_and_white_interior_survive(tmp_path):
     src = make_artwork(400)
-    result, rec, out = run(src, tmp_path, upscale="off", target_width_in=2.0, ppi=200)
+    result, rec, out = run(src, tmp_path, upscale="off", target_width_in=2.0, ppi=200, trim=False)
     # 2" at 200 PPI = 400 px: kept as-is (no resampling)
     assert rec.steps["sizing"][1]["method"] == "keep"
     a = out[..., 3]
@@ -101,7 +114,7 @@ def test_black_outline_and_white_interior_survive(tmp_path):
 def test_no_smoothing_keeps_pixels_exact(tmp_path):
     src = make_artwork(400)
     result, rec, out = run(src, tmp_path, upscale="off", target_width_in=2.0, ppi=200,
-                           edge_smooth="off", sharpen="off", restore="off")
+                           edge_smooth="off", sharpen="off", restore="off", trim=False)
     assert np.array_equal(out[..., 3], src[..., 3])
     solid = src[..., 3] == 255
     assert np.array_equal(out[solid][:, :3], src[solid][:, :3])
@@ -109,10 +122,27 @@ def test_no_smoothing_keeps_pixels_exact(tmp_path):
 
 def test_explicit_box_keeps_aspect(tmp_path):
     rgba = make_artwork(400)[:, :300]                    # 300×400, portrait
-    result, rec, out = run(rgba, tmp_path, upscale="off", target_width_in=6, target_height_in=6)
+    result, rec, out = run(rgba, tmp_path, upscale="off", target_width_in=6, target_height_in=6, trim=False)
     o = result["output"]
     assert o["height_px"] == 1800                        # fitted to height
     assert o["width_px"] == round(6 * 300 * 300 / 400)
+
+
+def test_trim_makes_artwork_the_requested_size(tmp_path):
+    # Artwork occupying only the middle of a large transparent canvas.
+    src = np.zeros((1000, 1200, 4), np.uint8)
+    src[300:700, 200:1000] = (20, 120, 220, 255)          # 800×400 design
+    result, rec, out = run(src, tmp_path, upscale="off", target_width_in=8)
+    assert out.shape[:2] == (1200, 2400)                  # 8" × 4" at 300 PPI
+    assert _content_bbox(out) == (0, 0, 2400, 1200)
+    # Height given instead: same rule.
+    result, rec, out = run(src, tmp_path, name="h.png", upscale="off", target_height_in=2)
+    assert out.shape[:2] == (600, 1200)
+    # Turned off: the canvas, margins included, is what gets the size.
+    result, rec, out = run(src, tmp_path, name="n.png", upscale="off", target_width_in=8, trim=False)
+    assert out.shape[1] == 2400
+    # Artwork is 2/3 of the canvas width; ±2px for the resampled soft edge.
+    assert abs((_content_bbox(out)[2] - _content_bbox(out)[0]) - 1600) <= 4
 
 
 def test_underbase_is_choked(tmp_path):
@@ -150,7 +180,7 @@ def test_blockiness_detects_jpeg_not_grid_aligned_art(tmp_path):
 
 def test_lanczos_enlargement_leaves_no_ghost_ring(tmp_path):
     src = make_artwork(200)
-    result, rec, out = run(src, tmp_path, upscale="off", target_width_in=2.0, ppi=300)  # ×3
+    result, rec, out = run(src, tmp_path, upscale="off", target_width_in=2.0, ppi=300, trim=False)  # ×3
     content = (src[..., 3] > 0).astype(np.uint8)
     grown = np.zeros_like(content)
     for dy in (-1, 0, 1):
@@ -168,7 +198,7 @@ def _save(rgba, path):
 @pytest.mark.skipif(not upscale.status()["available"], reason="Real-ESRGAN weights not available")
 def test_ai_upscale_preserves_artwork(tmp_path):
     src = make_artwork(256)
-    result, rec, out = run(src, tmp_path, target_width_in=1024 / 300, ppi=300)   # exactly ×4
+    result, rec, out = run(src, tmp_path, target_width_in=1024 / 300, ppi=300, trim=False)   # exactly ×4
     up = rec.steps["upscale"][1]
     assert up["engine"].startswith("Real-ESRGAN")
     small = np.asarray(Image.fromarray(out).resize((256, 256), Image.Resampling.BOX))

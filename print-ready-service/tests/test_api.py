@@ -55,7 +55,8 @@ def test_job_roundtrip():
     png = client.get(f"/jobs/{job['id']}/files/{job['files']['png']}")
     assert png.status_code == 200 and png.headers["content-type"] == "image/png"
     with Image.open(io.BytesIO(png.content)) as im:
-        assert im.size == (300, 225) and im.mode == "RGBA"
+        # 100×80 artwork (margins trimmed) at 1" wide = 300×240.
+        assert im.size == (300, 240) and im.mode == "RGBA"
     assert job["result"]["output"]["valid"]
     assert job["files"]["png"] == "logo-print-ready.png"
 

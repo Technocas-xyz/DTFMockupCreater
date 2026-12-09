@@ -13,6 +13,9 @@ services:
       # Print Ready page → internal processing service (api/print-ready.php).
       - PRINT_READY_URL=http://print-ready:8000
       - PRINT_READY_TOKEN=${PRINT_READY_TOKEN:-}
+      # Print Ready → "Run QA" (PhotoCraft QA API). Key lives in ./.env only.
+      - PHOTOCRAFT_QA_URL=${PHOTOCRAFT_QA_URL:-https://photocraft.31-97-110-197.sslip.io/qa-test/api/v1/qa/print-ready}
+      - PHOTOCRAFT_QA_KEY=${PHOTOCRAFT_QA_KEY:-}
     env_file:
       - /root/decoinks/backend/.env
     networks:
