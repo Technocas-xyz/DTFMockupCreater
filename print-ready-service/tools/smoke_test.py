@@ -262,15 +262,27 @@ def main():
             verify_outputs("your image", job)
         return
 
-    # 1 — default sizing: no size → 10.75" wide, proportional height, 300 PPI
-    job = run_job("Default size (10.75\" width lock)", "default.png", png_bytes(artwork(800)), {"upscale": "off"})
+    # 1 — default sizing: no size → the ARTWORK is 10.75" wide (empty margins
+    # trimmed), proportional height, 300 PPI
+    src = artwork(800)
+    vis = src[..., 3] >= 8
+    rows, cols = np.flatnonzero(vis.any(1)), np.flatnonzero(vis.any(0))
+    bw, bh = cols[-1] - cols[0] + 1, rows[-1] - rows[0] + 1
+    job = run_job("Default size (artwork 10.75\" wide)", "default.png", png_bytes(src), {"upscale": "off"})
     if job and job.get("status") == "done":
-        verify_outputs("default size", job, expect_px=(3225, 3225))
+        img = verify_outputs("default size", job, expect_px=(3225, round(3225 * bh / bw)))
+        if img is not None:
+            a = np.asarray(img)[..., 3] >= 8
+            r, c = np.flatnonzero(a.any(1)), np.flatnonzero(a.any(0))
+            check("default size: artwork spans the full 10.75\"", c[0] == 0 and c[-1] == img.size[0] - 1,
+                  f"artwork columns {c[0]}..{c[-1]} of {img.size[0]}")
+            say(f"   artwork printed size: {(c[-1] - c[0] + 1) / 300:.3f}\" × {(r[-1] - r[0] + 1) / 300:.3f}\"")
 
     # 2 — artwork preservation with no resampling
     src = artwork(600)
     job = run_job("Preservation (no resample)", "keep.png", png_bytes(src),
-                  {"target_width_in": 2.0, "ppi": 300, "edge_smooth": "off", "sharpen": "off", "restore": "off"})
+                  {"target_width_in": 2.0, "ppi": 300, "edge_smooth": "off", "sharpen": "off", "restore": "off",
+                   "trim": False})
     if job and job.get("status") == "done":
         img = verify_outputs("preservation", job, expect_px=(600, 600))
         if img is not None:
@@ -282,7 +294,7 @@ def main():
     # 3 — AI upscale ×4 with TIFF
     src = artwork(256)
     job = run_job("AI upscale ×4 + TIFF", "small.png", png_bytes(src),
-                  {"target_width_in": 1024 / 300, "upscale": "auto", "export_tiff": True})
+                  {"target_width_in": 1024 / 300, "upscale": "auto", "export_tiff": True, "trim": False})
     if job and job.get("status") == "done":
         img = verify_outputs("ai upscale", job, expect_px=(1024, 1024), tiff=True)
         engine = job["steps"]["upscale"]["report"].get("engine", "")
@@ -295,7 +307,7 @@ def main():
 
     # 4 — explicit box keeps aspect ratio
     job = run_job("Explicit 6\"x6\" box, portrait art", "portrait.png", png_bytes(artwork(400)[:, 50:350]),
-                  {"target_width_in": 6, "target_height_in": 6, "upscale": "off"})
+                  {"target_width_in": 6, "target_height_in": 6, "upscale": "off", "trim": False})
     if job and job.get("status") == "done":
         verify_outputs("aspect box", job, expect_px=(1350, 1800))
 

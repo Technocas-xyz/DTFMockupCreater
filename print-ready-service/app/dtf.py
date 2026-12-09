@@ -30,7 +30,7 @@ def _status(checks):
     return "pass"
 
 
-def prepare(rgb, alpha, opts, ppi):
+def prepare(rgb, alpha, opts, ppi, trimmed=False):
     px_mm = ppi / 25.4
     report = {"px_per_mm": round(px_mm, 2), "checks": []}
     checks = report["checks"]
@@ -70,9 +70,15 @@ def prepare(rgb, alpha, opts, ppi):
     else:
         checks.append({"id": "transparency", "status": "pass", "label": "Transparency",
                        "message": f"Alpha channel present; {100 - coverage:.1f}% of the canvas is transparent."})
-    checks.append({"id": "border", "status": "pass" if border_clear >= 99 else "warn", "label": "Canvas edge",
-                   "message": f"{border_clear:.1f}% of the canvas edge is transparent."
-                   + ("" if border_clear >= 99 else " Artwork touching the edge may be cut on the gang sheet.")})
+    if trimmed:
+        # Trimmed on purpose: the canvas is the artwork's own size, so it
+        # touches every edge. The gang sheet adds the gap between designs.
+        checks.append({"id": "border", "status": "pass", "label": "Canvas edge",
+                       "message": "Canvas trimmed to the artwork, so the artwork reaches the canvas edge by design."})
+    else:
+        checks.append({"id": "border", "status": "pass" if border_clear >= 99 else "warn", "label": "Canvas edge",
+                       "message": f"{border_clear:.1f}% of the canvas edge is transparent."
+                       + ("" if border_clear >= 99 else " Artwork touching the edge may be cut on the gang sheet.")})
     semi_pct = semi / max(content, 1) * 100
     checks.append({"id": "semi", "status": "pass" if semi_pct <= 15 else "warn", "label": "Semi-transparency",
                    "message": f"{semi_pct:.1f}% of the artwork is semi-transparent."

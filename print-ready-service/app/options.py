@@ -9,6 +9,9 @@ class Options(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # 6. Print sizing. Neither given -> 10.75" wide, height proportional.
+    # trim: crop empty transparent margins first, so the size given is the
+    # size of the artwork itself, not of a canvas with empty space around it.
+    trim: bool = True
     target_width_in: Optional[float] = Field(None, gt=0, le=120)
     target_height_in: Optional[float] = Field(None, gt=0, le=240)
     ppi: float = Field(300, ge=72, le=1200)

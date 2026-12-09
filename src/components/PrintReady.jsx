@@ -27,6 +27,7 @@ const STEPS = [
 
 const DEFAULT_SETTINGS = {
   ppi: 300,
+  trim: true,
   upscale: 'auto',
   restore: 'auto',
   restore_engine: 'opencv',
@@ -89,6 +90,9 @@ function PrintReady({ sharedArtwork, currentArtwork, onArtworkChange, onSendToMo
   const [split, setSplit] = useState(50);
   const [openStep, setOpenStep] = useState('inspect');
   const [dragging, setDragging] = useState(false);
+  const [qa, setQa] = useState(null);
+  const [qaLoading, setQaLoading] = useState(false);
+  const [qaError, setQaError] = useState('');
   const fileInputRef = useRef(null);
   const pollRef = useRef(null);
   const loadedSharedRef = useRef(null);
@@ -122,6 +126,7 @@ function PrintReady({ sharedArtwork, currentArtwork, onArtworkChange, onSendToMo
   const resetResult = () => {
     clearTimeout(pollRef.current);
     setJob(null); setPreviews({}); setFinalUrl(null); setMessage('');
+    setQa(null); setQaError('');
   };
 
   // `keepJob`: the artwork is the one the remembered job was run on, so its
@@ -312,6 +317,20 @@ function PrintReady({ sharedArtwork, currentArtwork, onArtworkChange, onSendToMo
     } catch (e) { setMessage(e.message); }
   };
 
+  // QA of the finished PNG. The server fetches the file and calls the QA API,
+  // so the key stays server-side and the big file is not re-uploaded.
+  const runQa = async () => {
+    if (!job?.files?.png || qaLoading) return;
+    setQaLoading(true); setQaError('');
+    try {
+      const base = await detectApiBase();
+      const res = await authFetch(base, `/print-ready.php?action=qa&id=${job.id}&name=${encodeURIComponent(job.files.png)}`, { method: 'POST' });
+      if (!res.ok) throw await apiError(res, 'QA could not be run');
+      setQa(await res.json());
+      setOpenStep(null);
+    } catch (e) { setQaError(e.message); } finally { setQaLoading(false); }
+  };
+
   const running = job && (job.status === 'queued' || job.status === 'running');
   const done = job?.status === 'done';
   const result = job?.result;
@@ -326,6 +345,11 @@ function PrintReady({ sharedArtwork, currentArtwork, onArtworkChange, onSendToMo
           <p>Prepares an artwork for DTF printing: inspects it, enlarges it to print size, restores and refines it, then exports a validated file.</p>
         </div>
         <div className="pr-header-actions">
+          {done && job.files?.png && (
+            <button className="pr-btn pr-btn-qa" onClick={runQa} disabled={qaLoading}>
+              {qaLoading ? 'Running QA…' : qa ? 'Re-run QA' : 'Run QA'}
+            </button>
+          )}
           {done && <button className="pr-btn" onClick={() => download('png')}>Download PNG</button>}
           {done && job.files?.tiff && <button className="pr-btn" onClick={() => download('tiff')}>Download TIFF</button>}
           {done && job.files?.underbase && <button className="pr-btn pr-btn-ghost" onClick={() => download('underbase')}>Underbase</button>}
@@ -373,6 +397,7 @@ function PrintReady({ sharedArtwork, currentArtwork, onArtworkChange, onSendToMo
               <label>Width (in)<input type="number" min="0.1" step="0.01" value={widthIn} placeholder={plan ? fmt(plan.w, 2) : String(DEFAULT_WIDTH_IN)} onChange={(e) => onWidth(e.target.value)} /></label>
               <label>Height (in)<input type="number" min="0.1" step="0.01" value={heightIn} placeholder={plan ? fmt(plan.h, 2) : 'auto'} onChange={(e) => onHeight(e.target.value)} /></label>
             </div>
+            <Toggle label="Size the artwork, not the canvas (trim empty margins)" value={settings.trim} onChange={(v) => set('trim', v)} />
             <label>Resolution
               <select value={settings.ppi} onChange={(e) => set('ppi', Number(e.target.value))}>
                 {[150, 200, 300, 360, 600].map((p) => <option key={p} value={p}>{p} PPI{p === 300 ? ' (standard)' : ''}</option>)}
@@ -380,6 +405,7 @@ function PrintReady({ sharedArtwork, currentArtwork, onArtworkChange, onSendToMo
             </label>
             {plan && (
               <p className="pr-hint">
+                {settings.trim && <>Empty transparent margins are trimmed first, so this size is the artwork&apos;s own size; the final height and pixels appear in step 6. </>}
                 {plan.isDefault ? 'No size set: width locked to 10.75", height proportional. ' : 'Proportions are locked. '}
                 Output {fmt(plan.w)}" × {fmt(plan.h)}" = {plan.pxW} × {plan.pxH}px.{' '}
                 {Math.abs(plan.scale - 1) <= 0.01 ? 'Pixels already match; no resampling.'
@@ -527,6 +553,7 @@ function PrintReady({ sharedArtwork, currentArtwork, onArtworkChange, onSendToMo
 
         {/* ═══ STEP REPORTS ═══ */}
         <aside className="pr-panel pr-steps">
+          {(qa || qaError || qaLoading) && <QaReport qa={qa} error={qaError} loading={qaLoading} onClose={() => { setQa(null); setQaError(''); }} />}
           {STEPS.map((s) => {
             const st = job?.steps?.[s.id] || { status: 'pending' };
             const isOpen = openStep === s.id;
@@ -582,6 +609,57 @@ function NumberField({ label, value, onChange, step, min, max, disabled }) {
   );
 }
 
+// ── QA report (PhotoCraft QA API) ───────────────────────────────────────────
+const QA_ORDER = { fail: 0, warn: 1, pass: 2 };
+
+function QaReport({ qa, error, loading, onClose }) {
+  if (loading && !qa) {
+    return <div className="pr-card pr-qa"><h3>QA report</h3><p className="pr-muted">Checking the print-ready file…</p></div>;
+  }
+  if (error) {
+    return (
+      <div className="pr-card pr-qa pr-qa-error">
+        <div className="pr-qa-head"><h3>QA report</h3><button className="pr-btn-text pr-btn" onClick={onClose}>Close</button></div>
+        <p>{error}</p>
+      </div>
+    );
+  }
+  const checks = [...(qa.checks || [])].sort((a, b) => (QA_ORDER[a.status] ?? 3) - (QA_ORDER[b.status] ?? 3));
+  const counts = checks.reduce((acc, c) => ({ ...acc, [c.status]: (acc[c.status] || 0) + 1 }), {});
+  const img = qa.image || {};
+  const tone = qa.score >= 85 ? 'good' : qa.score >= 60 ? 'mid' : 'bad';
+  return (
+    <div className="pr-card pr-qa">
+      <div className="pr-qa-head">
+        <h3>QA report</h3>
+        <button className="pr-btn-text pr-btn" onClick={onClose}>Close</button>
+      </div>
+      <div className={`pr-qa-score ${tone}`}>
+        <strong>{qa.score}</strong><span>/100</span>
+        <em>{String(qa.band || '').replace(/_/g, ' ')}</em>
+      </div>
+      <p className="pr-muted">
+        {img.width} × {img.height}px · {img.dpi ? `${fmt(img.dpi, 1)} DPI` : 'no DPI'}
+        {img.print_in ? ` · ${fmt(img.print_in[0])}" × ${fmt(img.print_in[1])}"` : ''}
+        {' · '}{counts.pass || 0} pass, {counts.warn || 0} warn, {counts.fail || 0} fail
+      </p>
+      <ul className="pr-checks">
+        {checks.map((c) => (
+          <li key={c.id} className={c.status}>
+            <span>{c.status === 'pass' ? '✓' : c.status === 'warn' ? '!' : '✕'}</span>
+            <div>
+              <b>{c.label}</b> {c.value_str}
+              {(c.detail || (c.threshold && c.threshold !== 'informational')) && (
+                <div className="pr-qa-detail">{[c.detail, c.threshold && c.threshold !== 'informational' ? `limit: ${c.threshold}` : ''].filter(Boolean).join(' · ')}</div>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 // ── Step reports ────────────────────────────────────────────────────────────
 function Facts({ rows }) {
   return (
@@ -627,6 +705,7 @@ function StepReport({ id, report: r }) {
     return (
       <>
         <Facts rows={[
+          r.trim ? ['Trimmed', `${r.trim.from_px.join(' × ')} → ${r.trim.to_px.join(' × ')}px (empty margins removed)`] : null,
           ['Size from', r.size_source],
           ['Print size', `${fmt(r.width_in)}" × ${fmt(r.height_in)}"`],
           ['Pixels', `${r.source_px.join(' × ')} → ${r.target_px.join(' × ')}`],
