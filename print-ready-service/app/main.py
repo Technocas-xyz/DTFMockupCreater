@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
 from . import color, config, restoration, upscale
+from .batch import BatchStore
 from .jobs import JobStore
 from .options import Options
 
@@ -30,6 +31,7 @@ async def _lifespan(_app):
 
 app = FastAPI(title="Print Ready", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 store = JobStore()
+batches = BatchStore(store)
 JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 MEDIA = {".png": "image/png", ".tif": "image/tiff", ".json": "application/json"}
 
@@ -129,3 +131,99 @@ def delete_job(job_id: str):
     if not store.delete(job_id):
         raise HTTPException(409, "The job is still running")
     return {"deleted": True}
+
+
+# ── Batches (Vault → Print Ready + QA, chunk by chunk) ──────────────────────
+FILTER_KEYS = ("lifecycle", "root", "entity_key", "folder", "search")
+
+
+def _batch_or_404(batch_id):
+    if not JOB_ID.match(batch_id):
+        raise HTTPException(404, "Batch not found")
+    b = batches.get(batch_id)
+    if not b:
+        raise HTTPException(404, "Batch not found")
+    return b
+
+
+@app.get("/batches")
+def list_batches():
+    return {"batches": batches.list(), "running": batches.running}
+
+
+@app.post("/batches")
+async def create_batch(request: Request):
+    body = await request.json()
+    try:
+        chunk = int(body.get("chunk_size") or 25)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "chunk_size must be a number")
+    if not 1 <= chunk <= 200:
+        raise HTTPException(422, "chunk_size must be between 1 and 200")
+    filters = {k: str(body[k])[:200] for k in FILTER_KEYS if body.get(k)}
+    b = batches.create(body.get("name"), filters, chunk)
+    return {"id": b["id"], "status": b["status"]}
+
+
+@app.get("/batches/{batch_id}")
+def get_batch(batch_id: str):
+    return _batch_or_404(batch_id)
+
+
+@app.post("/batches/{batch_id}/run")
+async def run_batch(batch_id: str, request: Request):
+    _batch_or_404(batch_id)
+    body = await request.json()
+    key = request.headers.get("x-qa-key", "")
+    url = request.headers.get("x-qa-url", "")
+    if not key or not url.startswith("https://"):
+        raise HTTPException(422, "The QA API URL and key must be supplied")
+    chunk = body.get("chunk")
+    try:
+        chunk = None if chunk is None else int(chunk)
+        return batches.run(batch_id, chunk, bool(body.get("retry_failed")), url, key)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.post("/batches/{batch_id}/pause")
+def pause_batch(batch_id: str):
+    _batch_or_404(batch_id)
+    return {"pausing": batches.pause(batch_id)}
+
+
+@app.delete("/batches/{batch_id}")
+def delete_batch(batch_id: str):
+    _batch_or_404(batch_id)
+    if not batches.delete(batch_id):
+        raise HTTPException(409, "Pause the batch before deleting it")
+    return {"deleted": True}
+
+
+@app.get("/batches/{batch_id}/items/{idx}")
+def get_batch_item(batch_id: str, idx: int):
+    _batch_or_404(batch_id)
+    item = batches.item(batch_id, idx)
+    if not item:
+        raise HTTPException(404, "Item not found")
+    return item
+
+
+@app.get("/batches/{batch_id}/items/{idx}/{kind}.png")
+def get_batch_preview(batch_id: str, idx: int, kind: str):
+    _batch_or_404(batch_id)
+    if kind not in ("before", "after"):
+        raise HTTPException(404, "Preview not found")
+    path = batches.preview_path(batch_id, idx, kind)
+    if not path:
+        raise HTTPException(404, "Preview not found")
+    return FileResponse(path, media_type="image/png")
+
+
+@app.get("/batches/{batch_id}/export.csv")
+def export_batch(batch_id: str):
+    b = _batch_or_404(batch_id)
+    from fastapi.responses import Response
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", b["name"]).strip("-") or "batch"
+    return Response(batches.export_csv(batch_id), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}-qa-report.csv"'})

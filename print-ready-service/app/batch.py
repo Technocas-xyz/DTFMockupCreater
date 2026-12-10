@@ -1,0 +1,461 @@
+"""Batch Print Ready + QA over Vault assets.
+
+A batch is a fixed list of Vault assets (taken when the batch is created) split
+into chunks. Chunks are run one at a time, on request: every image in a chunk
+is downloaded from the Vault, QA-checked as it is, made print ready with the
+standard settings, and QA-checked again. Results are written to JSON so they
+can be reviewed on the portal at any time:
+
+    /data/batches/<id>/batch.json         list + per-image summary
+    /data/batches/<id>/items/<n>.json     full report for image n
+    /data/batches/<id>/items/<n>-before.png / -after.png   small previews
+
+The full-size print files are not kept (593 × 20–50 MB would fill the disk);
+a single image can always be re-run on the Print Ready page.
+
+Images go through the same one-at-a-time job queue as the Print Ready page, so
+a running batch never doubles the memory use, and interactive jobs still get
+their turn between batch images.
+"""
+import csv
+import io
+import json
+import logging
+import os
+import shutil
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+from PIL import Image
+
+from . import config
+from .options import Options
+
+log = logging.getLogger("print-ready.batch")
+
+BATCH_DIR = config.DATA_DIR.parent / "batches"
+APP_URL = os.environ.get("APP_INTERNAL_URL", "http://app").rstrip("/")
+IMAGE_EXT = {"png", "jpg", "jpeg", "webp", "tif", "tiff"}
+PREVIEW_SIDE = 900
+JOB_WAIT_S = 3 * 3600
+
+
+def _now():
+    return time.time()
+
+
+# ── HTTP helpers (stdlib: no extra dependency) ──────────────────────────────
+def _get(url, timeout=120):
+    req = urllib.request.Request(url, headers={"Accept": "*/*"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _post_file(url, filename, data, headers, timeout=300):
+    boundary = uuid.uuid4().hex
+    safe = filename.replace('"', "_")
+    body = b"".join([
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{safe}"\r\n'
+        f"Content-Type: application/octet-stream\r\n\r\n".encode(),
+        data, f"\r\n--{boundary}--\r\n".encode(),
+    ])
+    h = {"Content-Type": f"multipart/form-data; boundary={boundary}", "Accept": "application/json"}
+    h.update(headers)
+    req = urllib.request.Request(url, data=body, method="POST", headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+# ── Vault (through the studio app, same endpoints the Vault page uses) ──────
+def list_assets(filters):
+    """Every asset matching the filters, all pages."""
+    rows, page, total = [], 1, None
+    while True:
+        q = {k: v for k, v in (filters or {}).items() if v}
+        q.update(action="vault", page=page, limit=100)
+        data = json.loads(_get(f"{APP_URL}/api/central-artwork.php?{urllib.parse.urlencode(q)}", 60))
+        batch = data.get("rows") or []
+        total = data.get("total", total)
+        rows.extend(r for r in batch if (r.get("lifecycle_code") or "").upper() != "OUT")
+        if not batch or (total is not None and page * 100 >= total) or page > 200:
+            break
+        page += 1
+    return rows
+
+
+def fetch_asset(asset_id):
+    q = urllib.parse.urlencode({"action": "content", "id": asset_id})
+    data = _get(f"{APP_URL}/api/central-artwork.php?{q}", 300)
+    if len(data) > config.MAX_UPLOAD_MB * 1024 * 1024:
+        raise ValueError(f"File is larger than {config.MAX_UPLOAD_MB} MB")
+    return data
+
+
+def qa_call(url, key, filename, data):
+    status, body = _post_file(url, filename, data, {"X-API-Key": key})
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        payload = None
+    if status != 200 or not isinstance(payload, dict) or "score" not in payload:
+        detail = payload.get("detail") if isinstance(payload, dict) else body[:200].decode("utf-8", "replace")
+        raise RuntimeError(f"QA API HTTP {status}: {detail}")
+    return payload
+
+
+def qa_summary(qa):
+    """The per-check status/value kept in the list (full report is in the item file)."""
+    if not qa or "error" in qa:
+        return qa
+    return {
+        "score": qa.get("score"),
+        "band": qa.get("band"),
+        "checks": {c["id"]: {"label": c.get("label"), "status": c.get("status"), "value": c.get("value_str")}
+                   for c in qa.get("checks", [])},
+    }
+
+
+def _ext(name):
+    return (name or "").rsplit(".", 1)[-1].lower() if "." in (name or "") else ""
+
+
+def _preview(src, dst):
+    with Image.open(src) as im:
+        im.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.Resampling.LANCZOS)
+        im.save(dst, "PNG", optimize=True)
+
+
+# ── Store ───────────────────────────────────────────────────────────────────
+class BatchStore:
+    def __init__(self, job_store):
+        self.jobs = job_store
+        self.lock = threading.RLock()
+        self.batches = {}
+        self.running = None              # id of the batch being processed
+        self.stop = set()                # batches asked to pause
+        BATCH_DIR.mkdir(parents=True, exist_ok=True)
+        self._recover()
+
+    def _dir(self, bid):
+        return BATCH_DIR / bid
+
+    def _save(self, batch):
+        with self.lock:
+            data = json.dumps(batch)
+        path = self._dir(batch["id"]) / "batch.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(data, encoding="utf-8")
+        tmp.replace(path)
+
+    def _recover(self):
+        for d in BATCH_DIR.iterdir():
+            f = d / "batch.json"
+            if not f.is_file():
+                continue
+            try:
+                b = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            changed = False
+            if b.get("status") in ("running", "listing"):
+                b["status"] = "paused" if b.get("items") else "failed"
+                b["note"] = "The service restarted; press Run to continue."
+                changed = True
+            for it in b.get("items", []):
+                if it.get("status") == "running":
+                    it["status"] = "pending"
+                    changed = True
+            self.batches[b["id"]] = b
+            if changed:
+                self._save(b)
+
+    # ── API ──
+    def list(self):
+        with self.lock:
+            out = []
+            for b in sorted(self.batches.values(), key=lambda x: x["created"], reverse=True):
+                out.append({k: b.get(k) for k in ("id", "name", "created", "status", "total", "chunk_size", "filters", "note", "error")}
+                           | {"counts": self._counts(b)})
+            return out
+
+    def get(self, bid):
+        with self.lock:
+            b = self.batches.get(bid)
+            if not b:
+                return None
+            out = json.loads(json.dumps(b))
+        out["counts"] = self._counts(out)
+        out["chunks"] = self._chunks(out)
+        return out
+
+    def item(self, bid, idx):
+        p = self._dir(bid) / "items" / f"{idx}.json"
+        if p.is_file():
+            return json.loads(p.read_text(encoding="utf-8"))
+        b = self.get(bid)
+        if b and 0 <= idx < len(b["items"]):
+            return {"item": b["items"][idx]}
+        return None
+
+    def preview_path(self, bid, idx, kind):
+        p = self._dir(bid) / "items" / f"{idx}-{kind}.png"
+        return p if p.is_file() else None
+
+    def create(self, name, filters, chunk_size):
+        bid = uuid.uuid4().hex
+        self._dir(bid).mkdir(parents=True)
+        (self._dir(bid) / "items").mkdir()
+        batch = {
+            "id": bid, "name": (name or "").strip()[:120] or time.strftime("Batch %Y-%m-%d %H:%M"),
+            "created": _now(), "status": "listing", "filters": filters or {},
+            "chunk_size": int(chunk_size), "total": 0, "items": [], "note": None, "error": None,
+            "options": Options().model_dump(),
+        }
+        with self.lock:
+            self.batches[bid] = batch
+        self._save(batch)
+        threading.Thread(target=self._list, args=(batch,), daemon=True).start()
+        return batch
+
+    def _list(self, batch):
+        try:
+            rows = list_assets(batch["filters"])
+            items = []
+            for i, r in enumerate(rows):
+                items.append({
+                    "idx": i, "asset_id": r.get("id"), "file_name": r.get("file_name"),
+                    "artwork_code": r.get("artwork_code"),
+                    "customer": r.get("entity_name") or r.get("customer_name"),
+                    "lifecycle": r.get("lifecycle_code"),
+                    "status": "pending" if _ext(r.get("file_name")) in IMAGE_EXT else "skipped",
+                    "error": None if _ext(r.get("file_name")) in IMAGE_EXT else "Not a raster image (PNG, JPEG, WebP or TIFF only)",
+                })
+            with self.lock:
+                batch["items"] = items
+                batch["total"] = len(items)
+                batch["status"] = "ready" if items else "failed"
+                if not items:
+                    batch["error"] = "No assets matched the filter."
+        except Exception as exc:
+            log.error("batch %s listing failed: %s", batch["id"], exc)
+            with self.lock:
+                batch["status"] = "failed"
+                batch["error"] = f"Could not read the Vault: {exc}"
+        self._save(batch)
+
+    def delete(self, bid):
+        with self.lock:
+            if self.running == bid:
+                return False
+            self.batches.pop(bid, None)
+        shutil.rmtree(self._dir(bid), ignore_errors=True)
+        return True
+
+    def pause(self, bid):
+        with self.lock:
+            if self.running != bid:
+                return False
+            self.stop.add(bid)
+            return True
+
+    def run(self, bid, chunk, retry_failed, qa_url, qa_key):
+        with self.lock:
+            b = self.batches.get(bid)
+            if not b:
+                raise KeyError(bid)
+            if b["status"] == "listing":
+                raise ValueError("The asset list is still being read; try again in a moment.")
+            if self.running:
+                raise ValueError("Another batch is running. Pause it or wait for it to finish.")
+            todo_states = {"pending", "failed"} if retry_failed else {"pending"}
+            size = b["chunk_size"]
+            if chunk is None:
+                candidates = [it for it in b["items"] if it["status"] in todo_states]
+                if not candidates:
+                    raise ValueError("Nothing left to run in this batch.")
+                chunk = candidates[0]["idx"] // size
+            idxs = [it["idx"] for it in b["items"][chunk * size:(chunk + 1) * size] if it["status"] in todo_states]
+            if not idxs:
+                raise ValueError(f"Batch {chunk + 1} has nothing to run.")
+            self.running = bid
+            self.stop.discard(bid)
+            b["status"] = "running"
+            b["current_chunk"] = chunk
+            b["note"] = None
+        self._save(b)
+        threading.Thread(target=self._run, args=(b, idxs, qa_url, qa_key), daemon=True,
+                         name=f"batch-{bid[:6]}").start()
+        return {"chunk": chunk, "items": len(idxs)}
+
+    # ── worker ──
+    def _run(self, b, idxs, qa_url, qa_key):
+        try:
+            for idx in idxs:
+                if b["id"] in self.stop:
+                    break
+                self._process(b, b["items"][idx], qa_url, qa_key)
+                self._save(b)
+        except Exception as exc:  # pragma: no cover
+            log.error("batch %s crashed: %s\n%s", b["id"], exc, traceback.format_exc())
+            b["note"] = f"Stopped by an error: {exc}"
+        finally:
+            with self.lock:
+                paused = b["id"] in self.stop
+                self.stop.discard(b["id"])
+                self.running = None
+                left = any(it["status"] == "pending" for it in b["items"])
+                b["status"] = "paused" if paused else ("ready" if left else "done")
+                b.pop("current_chunk", None)
+            self._save(b)
+
+    def _process(self, b, item, qa_url, qa_key):
+        idx = item["idx"]
+        item_dir = self._dir(b["id"]) / "items"
+        with self.lock:
+            item.update(status="running", started=_now(), error=None)
+        self._save(b)
+        report = {"item": item}
+        job_id = None
+        t0 = time.time()
+        try:
+            data = fetch_asset(item["asset_id"])
+            item["source_bytes"] = len(data)
+
+            # QA as it is now
+            try:
+                report["qa_before"] = qa_call(qa_url, qa_key, item["file_name"] or "artwork.png", data)
+            except Exception as exc:
+                report["qa_before"] = {"error": str(exc)}
+            item["qa_before"] = qa_summary(report["qa_before"])
+
+            # Print Ready with the standard settings (10.75" wide, 300 PPI)
+            job_dir = self.jobs.new_dir()
+            src = job_dir / "source.bin"
+            src.write_bytes(data)
+            del data
+            job = self.jobs.create(src, item["file_name"] or "artwork.png", Options())
+            job_id = job["id"]
+            deadline = time.time() + JOB_WAIT_S
+            while True:
+                job = self.jobs.get(job_id)
+                if job["status"] in ("done", "failed"):
+                    break
+                if time.time() > deadline:
+                    raise RuntimeError("Print Ready did not finish in time")
+                time.sleep(1)
+
+            report["print_ready"] = {sid: {"status": s.get("status"), "seconds": s.get("seconds"),
+                                           "report": s.get("report")} for sid, s in job["steps"].items()}
+            for kind in ("before", "after"):
+                f = job["files"].get(f"preview_{kind}")
+                if f and (job_dir / f).is_file():
+                    _preview(job_dir / f, item_dir / f"{idx}-{kind}.png")
+            if job["status"] != "done":
+                raise RuntimeError(job.get("error") or "Print Ready failed")
+
+            out = job["result"]["output"]
+            up = job["steps"]["upscale"].get("report") or {}
+            sz = job["steps"]["sizing"].get("report") or {}
+            item.update(
+                source_px=sz.get("source_px"), output_px=[out["width_px"], out["height_px"]],
+                output_in=[out["width_in"], out["height_in"]], ppi=out["ppi"],
+                trimmed=bool(sz.get("trim")), upscale=up.get("engine"),
+                dtf_status=job["result"]["dtf_status"], warnings=job["result"].get("warnings", []),
+            )
+
+            # QA of the print-ready file
+            png = job_dir / job["files"]["png"]
+            try:
+                report["qa_after"] = qa_call(qa_url, qa_key, job["files"]["png"], png.read_bytes())
+            except Exception as exc:
+                report["qa_after"] = {"error": str(exc)}
+            item["qa_after"] = qa_summary(report["qa_after"])
+            item["status"] = "done"
+        except Exception as exc:
+            log.warning("batch %s item %s failed: %s", b["id"], idx, exc)
+            item["status"] = "failed"
+            item["error"] = str(exc)
+        finally:
+            item["finished"] = _now()
+            item["seconds"] = round(time.time() - t0, 1)
+            report["item"] = item
+            (item_dir / f"{idx}.json").write_text(json.dumps(report, default=str), encoding="utf-8")
+            if job_id:
+                self.jobs.delete(job_id)
+
+    # ── summaries ──
+    @staticmethod
+    def _counts(b):
+        c = {"pending": 0, "running": 0, "done": 0, "failed": 0, "skipped": 0}
+        for it in b.get("items", []):
+            c[it["status"]] = c.get(it["status"], 0) + 1
+        return c
+
+    @staticmethod
+    def _chunks(b):
+        size = b["chunk_size"]
+        items = b.get("items", [])
+        out = []
+        for n in range(0, len(items), size):
+            part = items[n:n + size]
+            states = [it["status"] for it in part]
+            if "running" in states:
+                st = "running"
+            elif all(s in ("done", "skipped") for s in states):
+                st = "done"
+            elif "pending" not in states:
+                st = "failed" if "failed" in states else "done"
+            elif any(s != "pending" for s in states):
+                st = "partial"
+            else:
+                st = "pending"
+            out.append({"n": n // size, "from": n + 1, "to": n + len(part), "status": st,
+                        "done": states.count("done"), "failed": states.count("failed")})
+        return out
+
+    def export_csv(self, bid):
+        b = self.get(bid)
+        if not b:
+            return None
+        check_ids, labels = [], {}
+        for it in b["items"]:
+            for side in ("qa_before", "qa_after"):
+                for cid, c in ((it.get(side) or {}).get("checks") or {}).items():
+                    if cid not in labels:
+                        check_ids.append(cid)
+                        labels[cid] = c.get("label") or cid
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        head = ["#", "Artwork ID", "File", "Customer", "Type", "Status", "Error", "Source px", "Output px",
+                "Output inches", "PPI", "Upscale", "DTF checks", "Seconds",
+                "QA before score", "QA before band", "QA after score", "QA after band", "Score change"]
+        for cid in check_ids:
+            head += [f"{labels[cid]} (before)", f"{labels[cid]} (after)"]
+        w.writerow(head)
+
+        def cell(qa, cid):
+            c = ((qa or {}).get("checks") or {}).get(cid)
+            return f"{c['status'].upper()}: {c['value']}" if c else ""
+
+        for it in b["items"]:
+            qb, qa = it.get("qa_before") or {}, it.get("qa_after") or {}
+            sb, sa = qb.get("score"), qa.get("score")
+            row = [it["idx"] + 1, it.get("artwork_code") or "", it.get("file_name") or "", it.get("customer") or "",
+                   it.get("lifecycle") or "", it["status"], it.get("error") or qb.get("error") or qa.get("error") or "",
+                   "x".join(map(str, it.get("source_px") or [])), "x".join(map(str, it.get("output_px") or [])),
+                   " x ".join(f"{v:.2f}" for v in it.get("output_in") or []), it.get("ppi") or "",
+                   it.get("upscale") or "", it.get("dtf_status") or "", it.get("seconds") or "",
+                   sb if sb is not None else "", qb.get("band") or "", sa if sa is not None else "", qa.get("band") or "",
+                   (sa - sb) if (sa is not None and sb is not None) else ""]
+            for cid in check_ids:
+                row += [cell(qb, cid), cell(qa, cid)]
+            w.writerow(row)
+        return buf.getvalue()

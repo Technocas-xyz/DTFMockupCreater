@@ -6,6 +6,7 @@ const ALL_PAGES = [
   { id: 'vault', label: 'Vault' },
   { id: 'bgremover', label: 'Artwork Editor' },
   { id: 'printready', label: 'Print Ready' },
+  { id: 'prbatch', label: 'Print Ready Batch' },
   { id: 'mockupv2', label: 'Mockup Preview' },
   { id: 'garments', label: 'Garment Manager' },
   { id: 'gangsheet', label: 'Gang Sheet' },

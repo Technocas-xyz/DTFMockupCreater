@@ -24,16 +24,22 @@ function prFail($status, $message) {
 }
 
 $user = requireAuth();
-if (($user['role'] ?? '') !== 'superadmin' && !in_array('printready', $user['page_access'] ?? [], true)) {
+$action = $_GET['action'] ?? '';
+$isBatch = strpos($action, 'batch_') === 0;
+$access = $user['page_access'] ?? [];
+if (($user['role'] ?? '') !== 'superadmin'
+    && !in_array('printready', $access, true)
+    && !($isBatch && in_array('prbatch', $access, true))) {
     prFail(403, "You don't have access to the Print Ready page");
 }
 
 $base = rtrim(getenv('PRINT_READY_URL') ?: 'http://print-ready:8000', '/');
 $token = trim(getenv('PRINT_READY_TOKEN') ?: '');
-$action = $_GET['action'] ?? '';
 $jobId = $_GET['id'] ?? '';
 
-if (in_array($action, ['status', 'file', 'delete', 'qa'], true) && !preg_match('/^[0-9a-f]{32}$/', $jobId)) {
+$idActions = ['status', 'file', 'delete', 'qa', 'batch_get', 'batch_run', 'batch_pause', 'batch_delete',
+              'batch_item', 'batch_preview', 'batch_export'];
+if (in_array($action, $idActions, true) && !preg_match('/^[0-9a-f]{32}$/', $jobId)) {
     prFail(400, 'Invalid job id');
 }
 
@@ -41,13 +47,14 @@ function prHeaders($token, $extra = []) {
     return array_merge($token !== '' ? ['X-Print-Ready-Token: ' . $token] : [], $extra);
 }
 
-// JSON request/response — small payloads, buffered.
-function prJson($method, $url, $token, $fields = null, $timeout = 60) {
+// JSON request/response — small payloads, buffered. An array $fields is sent
+// as multipart; a string is sent as-is (JSON bodies).
+function prJson($method, $url, $token, $fields = null, $timeout = 60, $extraHeaders = []) {
     $curl = curl_init($url);
     curl_setopt_array($curl, [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_CUSTOMREQUEST => $method,
-        CURLOPT_HTTPHEADER => prHeaders($token),
+        CURLOPT_HTTPHEADER => prHeaders($token, $extraHeaders),
         CURLOPT_CONNECTTIMEOUT => 10,
         CURLOPT_TIMEOUT => $timeout,
     ]);
@@ -160,18 +167,71 @@ if ($action === 'qa') {
     exit;
 }
 
+// ── Batches: Vault → Print Ready + QA, one chunk at a time ──
+if ($action === 'batch_list') prJson('GET', "$base/batches", $token, null, 20);
+if ($action === 'batch_get') prJson('GET', "$base/batches/$jobId", $token, null, 30);
+if ($action === 'batch_item') {
+    $idx = filter_var($_GET['idx'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+    if ($idx === false) prFail(400, 'Invalid item');
+    prJson('GET', "$base/batches/$jobId/items/$idx", $token, null, 20);
+}
+if ($action === 'batch_create') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') prFail(405, 'POST required');
+    $in = json_decode(file_get_contents('php://input'), true);
+    if (!is_array($in)) prFail(400, 'JSON body required');
+    error_log(sprintf('[print-ready] %s created batch "%s"', $user['username'] ?? '?', $in['name'] ?? ''));
+    prJson('POST', "$base/batches", $token, json_encode($in), 30, ['Content-Type: application/json']);
+}
+if ($action === 'batch_run') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') prFail(405, 'POST required');
+    // The QA key travels to the service per run and is only held in memory there.
+    $qaUrl = trim(getenv('PHOTOCRAFT_QA_URL') ?: 'https://photocraft.31-97-110-197.sslip.io/qa-test/api/v1/qa/print-ready');
+    $qaKey = trim(getenv('PHOTOCRAFT_QA_KEY') ?: '');
+    if ($qaKey === '') prFail(500, 'QA is not configured on this server (PHOTOCRAFT_QA_KEY is missing)');
+    $in = json_decode(file_get_contents('php://input'), true);
+    $body = json_encode([
+        'chunk' => isset($in['chunk']) && $in['chunk'] !== null ? (int)$in['chunk'] : null,
+        'retry_failed' => !empty($in['retry_failed']),
+    ]);
+    error_log(sprintf('[print-ready] %s started batch %s chunk %s', $user['username'] ?? '?', $jobId, $in['chunk'] ?? 'next'));
+    prJson('POST', "$base/batches/$jobId/run", $token, $body, 30,
+        ['Content-Type: application/json', 'X-QA-Key: ' . $qaKey, 'X-QA-Url: ' . $qaUrl]);
+}
+if ($action === 'batch_pause') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') prFail(405, 'POST required');
+    prJson('POST', "$base/batches/$jobId/pause", $token, '', 20);
+}
+if ($action === 'batch_delete') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') prFail(405, 'POST required');
+    prJson('DELETE', "$base/batches/$jobId", $token, null, 60);
+}
+if ($action === 'batch_preview') {
+    $idx = filter_var($_GET['idx'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+    $kind = $_GET['kind'] ?? '';
+    if ($idx === false || !in_array($kind, ['before', 'after'], true)) prFail(400, 'Invalid preview');
+    prStream("$base/batches/$jobId/items/$idx/$kind.png", $token, "$idx-$kind.png", 'inline');
+}
+if ($action === 'batch_export') {
+    prStream("$base/batches/$jobId/export.csv", $token, 'print-ready-qa-report.csv', 'attachment');
+}
+
 if ($action === 'file') {
     $name = $_GET['name'] ?? '';
     if (!preg_match('/^[A-Za-z0-9._-]{1,140}$/', $name)) prFail(400, 'Invalid file name');
-    set_time_limit(600);
+    prStream("$base/jobs/$jobId/files/" . rawurlencode($name), $token, $name, 'inline');
+}
 
-    // Stream straight through: a 22" print at 300 PPI is easily 100 MB, far
-    // above what PHP should hold in memory.
+prFail(400, 'Unknown action');
+
+// Stream straight through: a 22" print at 300 PPI is easily 100 MB, far
+// above what PHP should hold in memory.
+function prStream($url, $token, $name, $disposition) {
+    set_time_limit(600);
     $status = 0;
     $upstream = [];
     $started = false;
     $errorBody = '';
-    $curl = curl_init("$base/jobs/$jobId/files/" . rawurlencode($name));
+    $curl = curl_init($url);
     curl_setopt_array($curl, [
         CURLOPT_HTTPHEADER => prHeaders($token),
         CURLOPT_CONNECTTIMEOUT => 10,
@@ -182,13 +242,13 @@ if ($action === 'file') {
             if (count($parts) === 2) $upstream[strtolower(trim($parts[0]))] = trim($parts[1]);
             return strlen($line);
         },
-        CURLOPT_WRITEFUNCTION => function ($c, $chunk) use (&$status, &$upstream, &$started, &$errorBody, $name) {
+        CURLOPT_WRITEFUNCTION => function ($c, $chunk) use (&$status, &$upstream, &$started, &$errorBody, $name, $disposition) {
             if ($status !== 200) { $errorBody .= $chunk; return strlen($chunk); }
             if (!$started) {
                 $started = true;
                 header('Content-Type: ' . ($upstream['content-type'] ?? 'application/octet-stream'));
                 if (isset($upstream['content-length'])) header('Content-Length: ' . $upstream['content-length']);
-                header('Content-Disposition: inline; filename="' . $name . '"');
+                header('Content-Disposition: ' . $disposition . '; filename="' . $name . '"');
                 header('X-Content-Type-Options: nosniff');
             }
             echo $chunk;
@@ -204,5 +264,3 @@ if ($action === 'file') {
     $data = json_decode($errorBody, true);
     prFail($status ?: 502, (is_array($data) ? ($data['detail'] ?? $data['error'] ?? null) : null) ?: 'File not available');
 }
-
-prFail(400, 'Unknown action');
