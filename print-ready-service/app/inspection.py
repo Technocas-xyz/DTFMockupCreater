@@ -54,6 +54,9 @@ def _checkerboard_baked_in(rgb_u8: np.ndarray) -> bool:
     return top2 > 0.85 and 20 <= gap <= 80
 
 
+ANALYSIS_PX = 16_000_000
+
+
 def _blockiness(gray: np.ndarray, interior: np.ndarray) -> float:
     """JPEG 8×8 blocking: how much stronger the steps are on the block grid
     than on the lines right next to it.
@@ -87,7 +90,6 @@ def inspect(rgba: np.ndarray, meta: dict) -> dict:
     h, w = rgba.shape[:2]
     total = h * w
     alpha8 = rgba[..., 3]
-    rgb, alpha = to_float(rgba)
 
     transparent = int(np.count_nonzero(alpha8 == 0))
     opaque = int(np.count_nonzero(alpha8 == 255))
@@ -117,13 +119,30 @@ def inspect(rgba: np.ndarray, meta: dict) -> dict:
         notes.append(f"Only {border_clear:.0f}% of the canvas edge is transparent; the artwork "
                      "touches or crosses the canvas edge.")
 
+    # Large sources: texture (sharpness, noise, JPEG blocks) is measured on a
+    # full-resolution crop from the middle of the artwork, edges and fine
+    # detail on a reduced copy (stroke widths scaled back). Measuring every
+    # pixel of a 40+ MP file took minutes and gigabytes for the same answer.
+    tex, geo, f = rgba, rgba, 1.0
+    if total > ANALYSIS_PX:
+        side = int(math.sqrt(ANALYSIS_PX))
+        cx = bbox["x"] + bbox["width"] // 2 if bbox else w // 2
+        cy = bbox["y"] + bbox["height"] // 2 if bbox else h // 2
+        x0 = max(0, min(w - side, cx - side // 2))
+        y0 = max(0, min(h - side, cy - side // 2))
+        tex = rgba[y0:y0 + side, x0:x0 + side]
+        f = math.sqrt(ANALYSIS_PX / total)
+        geo = cv2.resize(rgba, (max(1, round(w * f)), max(1, round(h * f))), interpolation=cv2.INTER_AREA)
+        notes.append("Large image: texture measured on a full-resolution crop, edges and detail on a reduced copy.")
+
     # Regions used for the measurements. "interior" stays clear of the
     # transparent boundary so the edge itself does not read as detail or noise.
-    solid = (alpha8 == 255).astype(np.uint8)
+    t_alpha8 = tex[..., 3]
+    solid = (t_alpha8 == 255).astype(np.uint8)
     interior = cv2.erode(solid, np.ones((5, 5), np.uint8)) > 0
     if np.count_nonzero(interior) < 2000:
-        interior = alpha8 > 0
-    gray = (luminance(rgb) * 255.0).astype(np.float32)
+        interior = t_alpha8 > 0
+    gray = (luminance(tex[..., :3].astype(np.float32) / 255.0) * 255.0).astype(np.float32)
 
     # Sharpness: variance of the Laplacian inside the artwork.
     lap = cv2.Laplacian(gray, cv2.CV_32F, ksize=3)
@@ -156,6 +175,9 @@ def inspect(rgba: np.ndarray, meta: dict) -> dict:
     # Edges: the boundary between artwork and transparency.
     edges = {"boundary_pixels": 0, "antialiased": None, "aliased": False,
              "light_halo_pct": 0.0, "dark_halo_pct": 0.0, "quality": "n/a"}
+    # From here on: the (possibly reduced) whole image.
+    alpha8 = geo[..., 3]
+    rgb = geo[..., :3].astype(np.float32) / 255.0
     if alpha_used and content:
         clear = (alpha8 == 0).astype(np.uint8)
         boundary = (alpha8 > 0) & (cv2.dilate(clear, np.ones((3, 3), np.uint8)) > 0)
@@ -199,6 +221,7 @@ def inspect(rgba: np.ndarray, meta: dict) -> dict:
                                      cv2.DIST_L2, 3)[1:-1, 1:-1]
         ridge = (dist >= cv2.dilate(dist, np.ones((3, 3), np.uint8)) - 1e-3) & (mask > 0)
         widths = dist[ridge] * 2.0
+        widths = widths / f                      # back to source pixels
         if widths.size:
             detail["min_stroke_px"] = round(float(np.percentile(widths, 2)), 1)
             detail["thin_stroke_pct"] = round(float(np.count_nonzero(widths < 3.0)) / widths.size * 100, 1)

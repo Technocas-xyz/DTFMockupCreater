@@ -182,6 +182,7 @@ class BatchStore:
             for it in b.get("items", []):
                 if it.get("status") == "running":
                     it["status"] = "pending"
+                    it.pop("stage", None)
                     changed = True
             self.batches[b["id"]] = b
             if changed:
@@ -331,16 +332,22 @@ class BatchStore:
         idx = item["idx"]
         item_dir = self._dir(b["id"]) / "items"
         with self.lock:
-            item.update(status="running", started=_now(), error=None)
+            item.update(status="running", started=_now(), error=None, stage="Downloading from the Vault")
         self._save(b)
         report = {"item": item}
         job_id = None
         t0 = time.time()
+
+        def stage(text):
+            item["stage"] = text
+            self._save(b)
+
         try:
             data = fetch_asset(item["asset_id"])
             item["source_bytes"] = len(data)
 
             # QA as it is now
+            stage("QA of the original")
             try:
                 report["qa_before"] = qa_call(qa_url, qa_key, item["file_name"] or "artwork.png", data)
             except Exception as exc:
@@ -355,12 +362,25 @@ class BatchStore:
             job = self.jobs.create(src, item["file_name"] or "artwork.png", Options())
             job_id = job["id"]
             deadline = time.time() + JOB_WAIT_S
+            shown, last_save = None, 0.0
             while True:
                 job = self.jobs.get(job_id)
                 if job["status"] in ("done", "failed"):
                     break
                 if time.time() > deadline:
                     raise RuntimeError("Print Ready did not finish in time")
+                # Live progress for the page: which Print Ready step, how far.
+                if job["status"] == "queued":
+                    text = "Print Ready: waiting for the page's own job to finish"
+                else:
+                    cur = job.get("current_step")
+                    s = job["steps"].get(cur or "", {})
+                    pct = s.get("progress") or 0
+                    text = f"Print Ready: {s.get('label', 'starting')}" + (f" {round(pct * 100)}%" if 0 < pct < 1 else "")
+                item["job_progress"] = job.get("progress", 0)
+                if text != shown or time.time() - last_save > 5:
+                    shown, last_save = text, time.time()
+                    stage(text)
                 time.sleep(1)
 
             report["print_ready"] = {sid: {"status": s.get("status"), "seconds": s.get("seconds"),
@@ -383,6 +403,7 @@ class BatchStore:
             )
 
             # QA of the print-ready file
+            stage("QA of the print-ready file")
             png = job_dir / job["files"]["png"]
             try:
                 report["qa_after"] = qa_call(qa_url, qa_key, job["files"]["png"], png.read_bytes())
@@ -395,6 +416,8 @@ class BatchStore:
             item["status"] = "failed"
             item["error"] = str(exc)
         finally:
+            item.pop("stage", None)
+            item.pop("job_progress", None)
             item["finished"] = _now()
             item["seconds"] = round(time.time() - t0, 1)
             report["item"] = item

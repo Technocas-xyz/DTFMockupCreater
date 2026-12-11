@@ -72,6 +72,8 @@
 .prb-td-name b { display: block; }
 .prb-td-name span { display: block; color: #94a3b8; font-size: 11px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prb-td-check { text-align: center; white-space: nowrap; }
+.prb-stage { font-size: 11px; color: #1d4ed8; margin-top: 3px; min-width: 180px; }
+.prb-stage .prb-bar { display: block; margin-top: 3px; }
 .prb-err { color: #b91c1c; font-size: 11px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prb-arrow { color: #cbd5e1; margin: 0 2px; }
 .prb-ic { display: inline-flex; width: 16px; height: 16px; border-radius: 50%; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; }

@@ -3,8 +3,9 @@
 Reported to the user as the eight steps in their familiar order, but executed
 in the order that keeps quality highest:
 
-  inspect → plan print size → restore (denoise/deblock at source size)
-  → upscale/resample → restore (detail definition) → edges → colour → DTF → export
+  inspect → plan print size → [reduce, if the source is bigger than the print]
+  → restore (denoise/deblock) → enlarge, if needed → restore (detail definition)
+  → edges → colour → DTF → export
 
 Noise is removed before enlarging (afterwards it would be enlarged too), and
 the target size is known before enlarging so the image is resampled exactly
@@ -13,6 +14,7 @@ once to its final pixel size.
 import math
 import re
 
+import cv2
 import numpy as np
 
 from . import color, config, dtf, edges, export, restoration, sizing, upscale
@@ -87,13 +89,32 @@ def run(job_dir, src_path, opts, filename, report):
 
     rgb, alpha = to_float(rgba)
     del rgba
+
+    # A source larger than the print is reduced FIRST. Cleaning it up at full
+    # size cost minutes and gigabytes on CPU for pixels the area average is
+    # about to merge anyway; averaging also lowers the noise by itself.
+    # Colour is averaged premultiplied, so the hidden colour of transparent
+    # pixels cannot bleed into the edge.
+    pre_reduced = plan["resample"] == "downscale"
+    insp_r = insp
+    if pre_reduced:
+        a_small = cv2.resize(alpha, (tw, th), interpolation=cv2.INTER_AREA)
+        c_small = cv2.resize(rgb * alpha[..., None], (tw, th), interpolation=cv2.INTER_AREA)
+        rgb = np.where(a_small[..., None] > 1e-4, c_small / np.maximum(a_small[..., None], 1e-4), 0).astype(np.float32)
+        alpha = np.clip(a_small, 0, 1).astype(np.float32)
+        del a_small, c_small
+        # Restoration strength was measured at source size; averaging k×k
+        # pixels divides noise by k and blurs JPEG blocks away.
+        s = plan["scale"]
+        insp_r = {**insp, "noise": {**insp["noise"], "sigma": insp["noise"]["sigma"] * s},
+                  "compression": {**insp["compression"], "blockiness": 1 + (insp["compression"]["blockiness"] - 1) * s}}
     bled = bleed_rgb(rgb, alpha)
     del rgb
 
-    # ── 3a. Restoration before resizing ──
+    # ── 3a. Restoration before enlarging (after reducing) ──
     report.step("restore", "running")
     restored, before = restoration.restore_before(
-        bled, alpha, insp, opts, plan["method"] == "ai",
+        bled, alpha, insp_r, opts, plan["method"] == "ai",
         progress=lambda f: report.progress("restore", f * 0.5))
     del bled
 
@@ -107,6 +128,11 @@ def run(job_dir, src_path, opts, filename, report):
     elif plan["method"] == "keep":
         rgb, alpha_out = restored, alpha
         up = {"engine": "none", "reason": "Pixels already match the print size; no resampling."}
+        up_status = "skipped"
+    elif pre_reduced:
+        rgb, alpha_out = restored, alpha
+        up = {"engine": "Area averaging (premultiplied), before clean-up",
+              "reason": (plan["notes"] + plan["warnings"])[-1] if (plan["notes"] or plan["warnings"]) else ""}
         up_status = "skipped"
     else:
         rgb = resize(restored, tw, th)

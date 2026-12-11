@@ -145,6 +145,27 @@ def test_trim_makes_artwork_the_requested_size(tmp_path):
     assert abs((_content_bbox(out)[2] - _content_bbox(out)[0]) - 1600) <= 4
 
 
+def test_large_source_is_reduced_before_cleanup(tmp_path):
+    # Light artwork on transparent pixels that store BLACK: a naive reduction
+    # would average that black into the edge and leave a dark fringe.
+    src = np.zeros((1200, 1200, 4), np.uint8)
+    yy, xx = np.mgrid[0:1200, 0:1200]
+    disc = (xx - 600) ** 2 + (yy - 600) ** 2 < 500 ** 2
+    src[disc] = (215, 190, 40, 255)
+    noise = np.random.default_rng(1).integers(0, 30, (1200, 1200, 3), dtype=np.uint8)
+    src[..., :3] = np.where(disc[..., None], src[..., :3] + noise, 0)        # max 244: no uint8 wrap
+    result, rec, out = run(src, tmp_path, target_width_in=1.0, ppi=300, trim=False)   # 1200 → 300
+    assert out.shape[:2] == (300, 300)
+    up = rec.steps["upscale"][1]
+    assert up["engine"].startswith("Area averaging")
+    a = out[..., 3]
+    edge = (a > 40) & (a < 250)
+    assert edge.any()
+    # Edge pixels keep the artwork's colour, not black.
+    assert out[edge][:, :3].mean(axis=0).min() > 30
+    assert out[edge][:, 0].mean() > 200
+
+
 def test_underbase_is_choked(tmp_path):
     result, rec, out = run(make_artwork(400), tmp_path, upscale="off", target_width_in=4)
     ub = np.asarray(Image.open(tmp_path / rec.files["underbase"]))

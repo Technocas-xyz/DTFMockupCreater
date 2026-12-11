@@ -328,7 +328,17 @@ function PrintReadyBatch() {
                           <td>{it.idx + 1}</td>
                           <td className="prb-td-name" title={it.file_name}><b>{it.artwork_code || '—'}</b><span>{it.file_name}</span></td>
                           <td>{it.customer || '—'}</td>
-                          <td><span className={`prb-pill prb-pill-${it.status}`}>{STATUS_LABEL[it.status]}</span>{it.error && <div className="prb-err" title={it.error}>{it.error}</div>}</td>
+                          <td>
+                            <span className={`prb-pill prb-pill-${it.status}`}>{STATUS_LABEL[it.status]}</span>
+                            {it.status === 'running' && (
+                              <div className="prb-stage">
+                                {it.stage || 'Starting'} · {fmtDur(it.started ? Date.now() / 1000 - it.started : 0)}
+                                {it.job_progress > 0 && <span className="prb-bar"><span style={{ width: `${Math.round(it.job_progress * 100)}%` }} /></span>}
+                              </div>
+                            )}
+                            {it.status === 'done' && it.seconds && <div className="prb-muted">{fmtDur(it.seconds)}</div>}
+                            {it.error && <div className="prb-err" title={it.error}>{it.error}</div>}
+                          </td>
                           <td>{it.output_in ? `${it.output_in[0].toFixed(2)}" × ${it.output_in[1].toFixed(2)}"` : '—'}</td>
                           <td><Score qa={it.qa_before} /></td>
                           <td><Score qa={it.qa_after} /></td>

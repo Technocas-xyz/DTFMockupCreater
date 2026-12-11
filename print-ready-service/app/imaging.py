@@ -202,11 +202,15 @@ def preview_png(rgba_u8: np.ndarray, path, max_side: int, checker: bool = False)
     small = rgba_u8
     if scale < 1.0:
         size = (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
-        rgb, a = to_float(rgba_u8)
-        rgb = cv2.resize(rgb * a[..., None], size, interpolation=cv2.INTER_AREA)
-        a = cv2.resize(a, size, interpolation=cv2.INTER_AREA)
-        rgb = np.where(a[..., None] > 1e-4, rgb / np.maximum(a[..., None], 1e-4), 0)
-        small = to_uint8(rgb, a)
+        # Premultiply in 8-bit and reduce before going to float: a preview of
+        # a 40+ MP file otherwise spends most of its time (and ~1 GB) on
+        # full-size float copies.
+        a8 = rgba_u8[..., 3:4].astype(np.uint16)
+        pre = (rgba_u8[..., :3].astype(np.uint16) * a8 // 255).astype(np.uint8)
+        pre = cv2.resize(pre, size, interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        a = cv2.resize(rgba_u8[..., 3], size, interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        rgb = np.where(a[..., None] > 1e-3, pre / np.maximum(a[..., None], 1e-3), 0)
+        small = to_uint8(np.clip(rgb, 0, 1), a)
     img = Image.fromarray(small, "RGBA")
     if checker:
         sh, sw = small.shape[:2]
