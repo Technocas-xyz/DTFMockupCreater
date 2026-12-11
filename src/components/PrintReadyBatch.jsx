@@ -10,6 +10,19 @@ import { authFetch, apiError } from '../utils/authFetch';
 // and reopened; it only starts batches and shows the stored results.
 
 const POLL_MS = 4000;
+// The Vault's own tabs and statuses (src/components/vault/vaultShared.jsx, vaultKit.js).
+const CATEGORIES = [
+  { key: '', label: 'All Assets', stat: 'total_assets' },
+  { key: 'reference', label: 'Reference' },
+  { key: 'source', label: 'Source' },
+  { key: 'wrk', label: 'Ai-Gen Wrk' },
+  { key: 'fnl', label: 'Ai-Gen Fnl' },
+  { key: 'mockup', label: 'Mock-ups' },
+  { key: 'pr', label: 'PR Artworks' },
+  { key: 'gangsheet', label: 'Gangsheets' },
+];
+const STATUSES = [{ value: '', label: 'Any status' }, { value: 'Approved', label: 'Finalized' }, { value: 'Added', label: 'Added' }];
+const categoryLabel = (k) => CATEGORIES.find((c) => c.key === (k || ''))?.label || k;
 const STATUS_LABEL = { pending: 'Waiting', running: 'Running', done: 'Done', failed: 'Failed', skipped: 'Skipped' };
 const BAND_TONE = (score) => (score === null || score === undefined ? 'none' : score >= 85 ? 'good' : score >= 60 ? 'mid' : 'bad');
 const ICON = { pass: '✓', warn: '!', fail: '✕' };
@@ -31,8 +44,8 @@ function PrintReadyBatch() {
   const [batch, setBatch] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [facets, setFacets] = useState(null);
-  const [form, setForm] = useState({ name: '', lifecycle: '', search: '', chunk_size: 25 });
+  const [stats, setStats] = useState(null);
+  const [form, setForm] = useState({ name: '', category: '', status: '', search: '', chunk_size: 25 });
   const [statusFilter, setStatusFilter] = useState('');
   const [chunkFilter, setChunkFilter] = useState('');
   const [detailIdx, setDetailIdx] = useState(null);
@@ -60,15 +73,22 @@ function PrintReadyBatch() {
 
   useEffect(() => { loadList(); }, [loadList]);
 
+  // Live counts per Vault tab for the chosen status/search, as the Vault shows them.
   useEffect(() => {
-    (async () => {
+    let active = true;
+    const t = setTimeout(async () => {
       try {
         const base = await detectApiBase();
-        const res = await fetch(`${base}/central-artwork.php?action=facets`, { cache: 'no-store' });
-        if (res.ok) setFacets(await res.json());
-      } catch { /* the type list is a convenience only */ }
-    })();
-  }, []);
+        const q = new URLSearchParams({ action: 'stats' });
+        if (form.status) q.set('status', form.status);
+        if (form.search.trim()) q.set('search', form.search.trim());
+        const res = await fetch(`${base}/nc-vault.php?${q}`, { cache: 'no-store' });
+        const data = res.ok ? await res.json() : null;
+        if (active) setStats(data?.data || null);
+      } catch { if (active) setStats(null); }
+    }, 300);
+    return () => { active = false; clearTimeout(t); };
+  }, [form.status, form.search]);
 
   useEffect(() => {
     if (!selectedId) { setBatch(null); return undefined; }
@@ -171,8 +191,7 @@ function PrintReadyBatch() {
   const nextChunk = batch?.chunks?.find((c) => c.status === 'pending' || c.status === 'partial');
   const isRunning = batch?.status === 'running';
   const otherRunning = runningId && runningId !== batch?.id;
-  const lifecycles = (facets?.lifecycles || []).filter((l) => l.key && l.key !== '—' && l.key.toUpperCase() !== 'OUT');
-  const allCount = (facets?.roots || []).reduce((s, r) => s + (r.files || 0), 0);
+  const countFor = (c) => (stats ? stats[c.stat || `cat_${c.key}`] : undefined);
 
   return (
     <div className="prb-page">
@@ -189,10 +208,17 @@ function PrintReadyBatch() {
           <section className="prb-card">
             <h3>New batch</h3>
             <label>Name<input value={form.name} placeholder="e.g. All finals — December" onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
-            <label>Vault files
-              <select value={form.lifecycle} onChange={(e) => setForm({ ...form, lifecycle: e.target.value })}>
-                <option value="">All types{allCount ? ` (${allCount})` : ''}</option>
-                {lifecycles.map((l) => <option key={l.key} value={l.key}>{l.key} ({l.files})</option>)}
+            <label>Vault tab
+              <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+                {CATEGORIES.map((c) => {
+                  const n = countFor(c);
+                  return <option key={c.key} value={c.key}>{c.label}{n !== undefined ? ` (${n})` : ''}</option>;
+                })}
+              </select>
+            </label>
+            <label>Status
+              <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+                {STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
               </select>
             </label>
             <label>Search (optional)<input value={form.search} placeholder="customer, artwork ID…" onChange={(e) => setForm({ ...form, search: e.target.value })} /></label>
@@ -228,7 +254,9 @@ function PrintReadyBatch() {
                   <div>
                     <h2>{batch.name}</h2>
                     <p className="prb-hint">
-                      Created {fmtDate(batch.created)} · {batch.filters?.lifecycle || 'all types'}{batch.filters?.search ? ` · “${batch.filters.search}”` : ''} · {batch.chunk_size} per batch
+                      Created {fmtDate(batch.created)} · {categoryLabel(batch.filters?.category)}
+                      {batch.filters?.status ? ` · ${STATUSES.find((s) => s.value === batch.filters.status)?.label || batch.filters.status}` : ''}
+                      {batch.filters?.search ? ` · “${batch.filters.search}”` : ''} · {batch.chunk_size} per batch
                     </p>
                   </div>
                   <div className="prb-actions">

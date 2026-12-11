@@ -31,7 +31,7 @@ The page shows the 8 steps in this order. The pipeline runs them in the order th
 
 ## Batches (Print Ready Batch page)
 
-A batch is a fixed list of Vault assets, read through `http://app/api/central-artwork.php`, split into chunks (25 by default). You run each chunk when you choose. Every image goes through these stages:
+A batch is a fixed list of Vault assets, read through `http://app/api/nc-vault.php` with the same tabs and filters as the Vault page, split into chunks (25 by default). The service sends its own User-Agent, because the studio's `.htaccess` blocks `python`, `curl` and bot agents. You run each chunk when you choose. Every image goes through these stages:
 1. downloaded;
 2. QA-checked by the PhotoCraft QA API;
 3. made print ready with the standard settings (10.75" wide, 300 PPI);

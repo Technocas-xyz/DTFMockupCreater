@@ -40,6 +40,9 @@ log = logging.getLogger("print-ready.batch")
 
 BATCH_DIR = config.DATA_DIR.parent / "batches"
 APP_URL = os.environ.get("APP_INTERNAL_URL", "http://app").rstrip("/")
+# The studio's .htaccess turns away "python", "curl", "bot" and similar user
+# agents (anti-scraper rule), so the service names itself.
+USER_AGENT = "DesignStudio-PrintReady/1.0 (+internal batch)"
 IMAGE_EXT = {"png", "jpg", "jpeg", "webp", "tif", "tiff"}
 PREVIEW_SIDE = 900
 JOB_WAIT_S = 3 * 3600
@@ -51,7 +54,7 @@ def _now():
 
 # ── HTTP helpers (stdlib: no extra dependency) ──────────────────────────────
 def _get(url, timeout=120):
-    req = urllib.request.Request(url, headers={"Accept": "*/*"})
+    req = urllib.request.Request(url, headers={"Accept": "*/*", "User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 
@@ -64,7 +67,8 @@ def _post_file(url, filename, data, headers, timeout=300):
         f"Content-Type: application/octet-stream\r\n\r\n".encode(),
         data, f"\r\n--{boundary}--\r\n".encode(),
     ])
-    h = {"Content-Type": f"multipart/form-data; boundary={boundary}", "Accept": "application/json"}
+    h = {"Content-Type": f"multipart/form-data; boundary={boundary}", "Accept": "application/json",
+         "User-Agent": USER_AGENT}
     h.update(headers)
     req = urllib.request.Request(url, data=body, method="POST", headers=h)
     try:
@@ -74,26 +78,32 @@ def _post_file(url, filename, data, headers, timeout=300):
         return e.code, e.read()
 
 
-# ── Vault (through the studio app, same endpoints the Vault page uses) ──────
+# ── Vault (api/nc-vault.php: the same list and categories as the Vault page) ─
+def _vault(action, params, timeout=60):
+    q = {k: v for k, v in (params or {}).items() if v not in (None, "")}
+    q["action"] = action
+    return _get(f"{APP_URL}/api/nc-vault.php?{urllib.parse.urlencode(q)}", timeout)
+
+
 def list_assets(filters):
-    """Every asset matching the filters, all pages."""
-    rows, page, total = [], 1, None
+    """Every asset matching the filters, all pages, newest first (the Vault's order)."""
+    rows, page = [], 1
     while True:
-        q = {k: v for k, v in (filters or {}).items() if v}
-        q.update(action="vault", page=page, limit=100)
-        data = json.loads(_get(f"{APP_URL}/api/central-artwork.php?{urllib.parse.urlencode(q)}", 60))
+        payload = json.loads(_vault("view", {**(filters or {}), "page": page, "limit": 100, "sort": "added_desc"}))
+        if not payload.get("success", True):
+            raise RuntimeError(payload.get("message") or "The Vault refused the request")
+        data = payload.get("data", payload)
         batch = data.get("rows") or []
-        total = data.get("total", total)
-        rows.extend(r for r in batch if (r.get("lifecycle_code") or "").upper() != "OUT")
-        if not batch or (total is not None and page * 100 >= total) or page > 200:
+        total = int(data.get("total") or 0)
+        rows.extend(batch)
+        if not batch or page * 100 >= total or page > 500:
             break
         page += 1
     return rows
 
 
 def fetch_asset(asset_id):
-    q = urllib.parse.urlencode({"action": "content", "id": asset_id})
-    data = _get(f"{APP_URL}/api/central-artwork.php?{q}", 300)
+    data = _vault("content", {"id": asset_id}, 300)
     if len(data) > config.MAX_UPLOAD_MB * 1024 * 1024:
         raise ValueError(f"File is larger than {config.MAX_UPLOAD_MB} MB")
     return data
@@ -235,6 +245,7 @@ class BatchStore:
                     "artwork_code": r.get("artwork_code"),
                     "customer": r.get("entity_name") or r.get("customer_name"),
                     "lifecycle": r.get("lifecycle_code"),
+                    "vault_status": r.get("status"),
                     "status": "pending" if _ext(r.get("file_name")) in IMAGE_EXT else "skipped",
                     "error": None if _ext(r.get("file_name")) in IMAGE_EXT else "Not a raster image (PNG, JPEG, WebP or TIFF only)",
                 })

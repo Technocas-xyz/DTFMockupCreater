@@ -67,16 +67,49 @@ def _wait(bid, cond, timeout=180):
     raise AssertionError(f"timeout; last status {b['status']}")
 
 
+def test_vault_requests_name_the_service(monkeypatch):
+    """The studio's .htaccess refuses 'python'/'curl'/'bot' user agents."""
+    sent = []
+
+    class Resp:
+        def __init__(self, body): self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return self.body
+
+    def fake_urlopen(req, timeout=0):
+        sent.append((req.full_url, req.get_header("User-agent")))
+        if "action=view" in req.full_url:
+            page = int(dict(p.split("=") for p in req.full_url.split("?")[1].split("&"))["page"])
+            rows = [{"id": str(page * 100 + i)} for i in range(100 if page == 1 else 30)]
+            return Resp(json.dumps({"success": True, "data": {"rows": rows, "total": 130}}).encode())
+        return Resp(b"\x89PNG....")
+
+    monkeypatch.setattr(batch_mod.urllib.request, "urlopen", fake_urlopen)
+    rows = batch_mod.list_assets({"category": "fnl", "status": ""})
+    assert len(rows) == 130 and len([u for u, _ in sent if "action=view" in u]) == 2
+    assert "nc-vault.php" in sent[0][0] and "category=fnl" in sent[0][0] and "status=" not in sent[0][0]
+    batch_mod.fetch_asset("42")
+    assert "action=content" in sent[-1][0] and "id=42" in sent[-1][0]
+    import re
+    blocked = re.compile(r"wget|curl|libwww|python|scrapy|httpclient|java|fetch|axios|crawl|spider|bot|scrape", re.I)
+    assert all(ua and not blocked.search(ua) for _, ua in sent)
+
+
 def test_batch_end_to_end(monkeypatch):
     monkeypatch.setattr(batch_mod, "list_assets", lambda filters: ASSETS)
     monkeypatch.setattr(batch_mod, "fetch_asset", fake_fetch)
     monkeypatch.setattr(batch_mod, "qa_call", fake_qa)
     qa_headers = {"X-QA-Key": "k", "X-QA-Url": "https://qa.example/api"}
 
-    r = client.post("/batches", json={"name": "Test batch", "lifecycle": "FNLA", "chunk_size": 2})
+    seen = {}
+    monkeypatch.setattr(batch_mod, "list_assets", lambda filters: seen.update(filters) or ASSETS)
+    r = client.post("/batches", json={"name": "Test batch", "category": "fnl", "status": "Approved",
+                                      "lifecycle": "ignored", "chunk_size": 2})
     assert r.status_code == 200
     bid = r.json()["id"]
     b = _wait(bid, lambda b: b["status"] == "ready")
+    assert seen == {"category": "fnl", "status": "Approved"}   # only the Vault's own filters pass
     assert b["total"] == 5
     assert b["counts"]["skipped"] == 1                       # the PSD
     assert [c["from"] for c in b["chunks"]] == [1, 3, 5]

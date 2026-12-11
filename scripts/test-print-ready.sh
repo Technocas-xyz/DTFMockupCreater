@@ -144,17 +144,22 @@ b=io.BytesIO(); Image.fromarray(a).save(b,'PNG',dpi=(300,300)); sys.stdout.buffe
 fi
 
 section "Batch: service → Vault (lists assets and downloads one)"
-$DC exec -T print-ready python - <<'PY' && pass "print-ready can read the Vault list and download a file" || fail "print-ready cannot read the Vault through http://app/api/central-artwork.php"
+$DC exec -T print-ready python - <<'PY' && pass "print-ready can read the Vault list and download a file" || fail "print-ready cannot read the Vault through http://app/api/nc-vault.php"
 import json, os, urllib.request, urllib.parse
+from app.batch import USER_AGENT
 app = os.environ.get("APP_INTERNAL_URL", "http://app").rstrip("/")
 def get(q, t=60):
-    with urllib.request.urlopen(f"{app}/api/central-artwork.php?{urllib.parse.urlencode(q)}", timeout=t) as r:
-        return r.read()
-data = json.loads(get({"action": "vault", "page": 1, "limit": 5}))
+    req = urllib.request.Request(f"{app}/api/nc-vault.php?{urllib.parse.urlencode(q)}", headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=t) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"  HTTP {e.code} for {q.get('action')}: {e.read()[:300]!r}")
+stats = json.loads(get({"action": "stats"})).get("data", {})
+print("  vault counts:", ", ".join(f"{k}={v}" for k, v in stats.items()))
+data = json.loads(get({"action": "view", "page": 1, "limit": 20})).get("data", {})
 rows = data.get("rows") or []
-print(f"  vault total={data.get('total')} first page rows={len(rows)}")
-facets = json.loads(get({"action": "facets"}))
-print("  types:", ", ".join(f"{l.get('key')}={l.get('files')}" for l in facets.get("lifecycles", [])))
+print(f"  view total={data.get('total')} first page rows={len(rows)}")
 img = next((r for r in rows if (r.get("file_name") or "").lower().rsplit(".", 1)[-1] in ("png", "jpg", "jpeg", "webp", "tif", "tiff")), None)
 if not rows or img is None:
     raise SystemExit("  no image rows on the first page")
@@ -196,7 +201,7 @@ fi
 
 if [ -n "$SESSION" ]; then
   section "Through the PHP API as a signed-in user ($APP_URL)"
-  code=$(curl -s -o /tmp/pr-caps.json -w '%{http_code}' -H "Authorization: Bearer $SESSION" "$APP_URL/api/print-ready.php?action=capabilities")
+  code=$(curl -s -A "DesignStudio-Test/1.0" -o /tmp/pr-caps.json -w '%{http_code}' -H "Authorization: Bearer $SESSION" "$APP_URL/api/print-ready.php?action=capabilities")
   echo "  capabilities → HTTP $code"
   if [ "$code" = 200 ]; then
     pass "PHP proxy: capabilities"
@@ -205,7 +210,7 @@ if [ -n "$SESSION" ]; then
 import sys, io, numpy as np; from PIL import Image
 a=np.zeros((200,200,4),np.uint8); a[40:160,40:160]=(200,40,60,255)
 b=io.BytesIO(); Image.fromarray(a).save(b,'PNG'); sys.stdout.buffer.write(b.getvalue())" > /tmp/proxy-test.png
-    resp=$(curl -s -w '\n%{http_code}' -H "Authorization: Bearer $SESSION" \
+    resp=$(curl -s -A "DesignStudio-Test/1.0" -w '\n%{http_code}' -H "Authorization: Bearer $SESSION" \
       -F "file=@/tmp/proxy-test.png;type=image/png" -F 'options={"upscale":"off","target_width_in":1}' \
       "$APP_URL/api/print-ready.php?action=create")
     code=$(echo "$resp" | tail -1); body=$(echo "$resp" | head -n -1)
@@ -214,7 +219,7 @@ b=io.BytesIO(); Image.fromarray(a).save(b,'PNG'); sys.stdout.buffer.write(b.getv
     if [ "$code" = 200 ] && [ -n "$job" ]; then
       pass "PHP proxy: create job"
       for i in $(seq 1 120); do
-        st=$(curl -s -H "Authorization: Bearer $SESSION" "$APP_URL/api/print-ready.php?action=status&id=$job")
+        st=$(curl -s -A "DesignStudio-Test/1.0" -H "Authorization: Bearer $SESSION" "$APP_URL/api/print-ready.php?action=status&id=$job")
         # The job's own status is the second key; step statuses come later.
         status=$(echo "$st" | sed -n 's/^{"id": *"[0-9a-f]*", *"status": *"\([a-z]*\)".*/\1/p')
         if [ "$status" = done ] || [ "$status" = failed ]; then break; fi
@@ -224,7 +229,7 @@ b=io.BytesIO(); Image.fromarray(a).save(b,'PNG'); sys.stdout.buffer.write(b.getv
       if [ "$status" = done ]; then
         pass "PHP proxy: job finished"
         name=$(echo "$st" | sed -n 's/.*"png": *"\([^"]*\)".*/\1/p' | head -1)
-        code=$(curl -s -o /tmp/proxy-out.png -w '%{http_code}' -H "Authorization: Bearer $SESSION" "$APP_URL/api/print-ready.php?action=file&id=$job&name=$name")
+        code=$(curl -s -A "DesignStudio-Test/1.0" -o /tmp/proxy-out.png -w '%{http_code}' -H "Authorization: Bearer $SESSION" "$APP_URL/api/print-ready.php?action=file&id=$job&name=$name")
         size=$(stat -c %s /tmp/proxy-out.png 2>/dev/null || echo 0)
         [ "$code" = 200 ] && [ "$size" -gt 1000 ] && pass "PHP proxy: file download ($size bytes)" || fail "PHP proxy: file download (HTTP $code, $size bytes)"
       else

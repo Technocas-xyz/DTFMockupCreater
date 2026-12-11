@@ -134,7 +134,8 @@ def delete_job(job_id: str):
 
 
 # ── Batches (Vault → Print Ready + QA, chunk by chunk) ──────────────────────
-FILTER_KEYS = ("lifecycle", "root", "entity_key", "folder", "search")
+# The Vault page's own filters (api/nc-vault.php where_for).
+FILTER_KEYS = ("category", "status", "search", "format", "entity_key", "folder", "root", "order_type")
 
 
 def _batch_or_404(batch_id):
