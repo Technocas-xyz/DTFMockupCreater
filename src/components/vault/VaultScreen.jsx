@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Upload, X } from './icons';
-import { blobToDataUrl, bridgeUrl, fetchAssetBlob, fmtDateTime, getBridge, getJson, listView, printshopIds, trashAssets } from './vaultKit';
+import { blobToDataUrl, bridgeUrl, fetchAssetBlob, fmtDateTime, getBridge, getJson, listView, printshopIds, readHeader, trashAssets } from './vaultKit';
 import { Thumb, Toasts, cn, refreshVault, toast, useLoad } from './vaultShared';
 import { FileView } from './FileView';
 import { GeneralView } from './GeneralView';
@@ -170,7 +170,7 @@ function UploadDialog({ onClose, preset = {} }) {
   );
 }
 
-export default function VaultScreen({ onOpenAsset, onSendToTasks }) {
+export default function VaultScreen({ onOpenAsset, onSendToTasks, onSendToGangSheet }) {
   const [category, setCategory] = useState('');
   const [seed, setSeed] = useState({ id: 0, search: '' });
   // The customer folder and sub-folder filters, shared by the views: they survive switching
@@ -180,6 +180,7 @@ export default function VaultScreen({ onOpenAsset, onSendToTasks }) {
   const uploadType = uploadTypeFor(category, folder);
   const [uploading, setUploading] = useState(false);
   const [trashing, setTrashing] = useState(false);
+  const [toGs, setToGs] = useState(false);
   const go = (c, search) => { setCategory(c); if (search !== undefined) setSeed(s => ({ id: s.id + 1, search })); };
 
   // The file's bytes come from Nextcloud. Printshop is asked only for a save token, so the
@@ -209,8 +210,37 @@ export default function VaultScreen({ onOpenAsset, onSendToTasks }) {
     if (known.length) onSendToTasks(known);
     return known.length;
   };
+  // "Move to GS" (owner, 8 Dec 2026): every ticked file goes onto one gang sheet at once.
+  // Print size comes from the file's own DPI (vault row, else its header); a file with no
+  // DPI is still placed, and the Gang Sheet flags it so its size is checked by hand.
+  const toGangSheet = async files => {
+    if (!files.length || !onSendToGangSheet) return false;
+    setToGs(true);
+    toast.success(`Loading ${files.length} file${files.length === 1 ? '' : 's'} for the Gang Sheet…`);
+    try {
+      const results = await Promise.allSettled(files.map(async a => {
+        const blob = await fetchAssetBlob(a);
+        const head = readHeader(await blob.slice(0, 262144).arrayBuffer());
+        const dpi = Number(a.dpi) || head.dpi || null;
+        const w = Number(a.width_px) || head.width, h = Number(a.height_px) || head.height;
+        return {
+          dataUrl: await blobToDataUrl(blob), filename: a.file_name || 'artwork.png',
+          assetId: a.id, customerName: a.entity_name || null,
+          widthInches: dpi && w ? w / dpi : null, heightInches: dpi && h ? h / dpi : null,
+        };
+      }));
+      const items = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+      const failed = files.length - items.length;
+      if (failed) toast.error(`${failed} file${failed === 1 ? '' : 's'} could not be loaded from Nextcloud`);
+      if (!items.length) return false;
+      onSendToGangSheet(items);
+      return true;
+    } finally { setToGs(false); }
+  };
   const studio = {
     openIn,
+    toGs,
+    async toGangSheet(list) { if (await toGangSheet(list || [])) this.onDone?.(); },
     customer, setCustomer, folder, setFolder,
     // Set once a customer is picked: the Upload button then says what it will upload, and where.
     uploadTo: customer ? { label: TYPE_NAME[uploadType], where: TYPE_FOLDER[uploadType] } : null,

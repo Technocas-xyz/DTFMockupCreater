@@ -44,7 +44,7 @@ function calculateLayout(artworks, sheetWidth, hGap, vGap, margins, tightPack = 
 }
 
 // ─── COMPONENT ───────────────────────────────────────────────────────────────
-function GangSheet({ sharedArtwork, onRegisterExport }) {
+function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
   const [artworks, setArtworks] = useState([]);
   const [hGap, setHGap] = useState(0.5);
   const [vGap, setVGap] = useState(0.5);
@@ -127,7 +127,7 @@ function GangSheet({ sharedArtwork, onRegisterExport }) {
         let widthInches = Number(item.width_inches) || Number(sizeMatch?.[1]) || Math.min(SHEET_WIDTH_INCHES - 1, img.naturalWidth / DPI);
         let heightInches = Number(item.height_inches) || Number(sizeMatch?.[2]) || (widthInches / aspect);
         if (widthInches > SHEET_WIDTH_INCHES) { widthInches = SHEET_WIDTH_INCHES - 1; heightInches = widthInches / aspect; }
-        imported.push({ id: nextId.current++, filename: item.stored_name || item.artwork_name || item.artwork_no || `Artwork ${idx + 1}`, artworkNo: item.artwork_no || item.stored_artwork_no || `AW-${idx + 1}`, orderItemId: item.order_item_id, artworkId: item.artwork_id, dataUrl, originalWidth: img.naturalWidth, originalHeight: img.naturalHeight, widthInches: Number(widthInches.toFixed(2)), heightInches: Number(heightInches.toFixed(2)), aspect, repetitions: Math.max(1, Number(item.artwork_qty) || 1) });
+        imported.push({ id: nextId.current++, filename: item.stored_name || item.artwork_name || item.artwork_no || `Artwork ${idx + 1}`, artworkNo: item.artwork_no || item.stored_artwork_no || `AW-${idx + 1}`, orderItemId: item.order_item_id, artworkId: item.artwork_id, dataUrl, originalWidth: img.naturalWidth, originalHeight: img.naturalHeight, widthInches: Number(widthInches.toFixed(2)), heightInches: Number(heightInches.toFixed(2)), aspect, repetitions: Math.max(1, Number(item.qty) || Number(item.artwork_qty) || 1) });
       }
       setSelectedOrder(data.order); setArtworks(imported); setOrderNumber(data.order.order_number || ''); setPoNumber(data.order.po_number || ''); setOrderLink(`https://printshop.decoinkssuite.com/orders/${data.order.id}`);
       setIntegrationMessage(imported.length ? `${imported.length} artwork(s) imported from ${data.order.order_number}.` : 'Order loaded, but no artwork image or print size is available for this order.');
@@ -157,7 +157,7 @@ function GangSheet({ sharedArtwork, onRegisterExport }) {
     const context = {
       order_id: selectedOrder?.id || '',
       customer_id: selectedOrder?.customer_id || (isUuid(selectedCustomerId) ? selectedCustomerId : ''),
-      customer_name: selectedOrder?.customer_name || customer?.name || sharedArtwork?.customerName || '',
+      customer_name: selectedOrder?.customer_name || customer?.name || batchCustomer || sharedArtwork?.customerName || '',
       asset_id: sharedArtwork?.assetId || '',
     };
     if (!context.order_id && !context.customer_id && !context.customer_name && !context.asset_id) {
@@ -498,6 +498,52 @@ function GangSheet({ sharedArtwork, onRegisterExport }) {
     importedArtworkRef.current = key;
     addSharedArtwork();
   }, [sharedArtwork, addSharedArtwork]);
+
+  // Vault "Move to GS": every selected file lands on the sheet in one go, at the print
+  // size its own DPI gives. A file with no DPI gets the page's usual 300 DPI size and is
+  // named in the message so someone checks it. Its customer files the save, like a
+  // single Vault hand-off does.
+  const importedBatchRef = useRef(null);
+  const [batchCustomer, setBatchCustomer] = useState('');
+  useEffect(() => {
+    if (!incomingBatch?.items?.length || importedBatchRef.current === incomingBatch.key) return;
+    importedBatchRef.current = incomingBatch.key;
+    let cancelled = false;
+    Promise.all(incomingBatch.items.map(item => new Promise(resolve => {
+      const img = new Image();
+      img.onload = () => resolve({ item, img });
+      img.onerror = () => resolve(null);
+      img.src = item.dataUrl;
+    }))).then(loaded => {
+      if (cancelled) return;
+      const ok = loaded.filter(Boolean);
+      const noDpi = [];
+      const added = ok.map(({ item, img }) => {
+        const aspect = img.naturalWidth / img.naturalHeight;
+        let widthInches = Number(item.widthInches) || 0;
+        let heightInches = Number(item.heightInches) || 0;
+        if (!widthInches || !heightInches) {
+          noDpi.push(item.filename);
+          widthInches = img.naturalWidth / DPI; heightInches = img.naturalHeight / DPI;
+        }
+        if (widthInches > SHEET_WIDTH_INCHES - 1) { widthInches = SHEET_WIDTH_INCHES - 1; heightInches = widthInches / aspect; }
+        return {
+          id: nextId.current++, filename: item.filename, assetId: item.assetId, dataUrl: item.dataUrl,
+          originalWidth: img.naturalWidth, originalHeight: img.naturalHeight,
+          widthInches: Number(widthInches.toFixed(2)), heightInches: Number(heightInches.toFixed(2)), aspect, repetitions: 1,
+        };
+      });
+      setArtworks(prev => [...prev, ...added]);
+      const names = [...new Set(incomingBatch.items.map(i => i.customerName).filter(Boolean))];
+      setBatchCustomer(names.length === 1 ? names[0] : '');
+      const parts = [`${added.length} artwork(s) added from the Vault.`];
+      if (ok.length < incomingBatch.items.length) parts.push(`${incomingBatch.items.length - ok.length} could not be read as images.`);
+      if (noDpi.length) parts.push(`No DPI in ${noDpi.join(', ')}: sized at 300 DPI, check the size.`);
+      if (names.length > 1) parts.push(`Files are from ${names.length} customers: pick the customer before saving.`);
+      setIntegrationMessage(parts.join(' '));
+    });
+    return () => { cancelled = true; };
+  }, [incomingBatch]);
 
   const updateArtwork = (id, field, value) => {
     setArtworks((prev) => prev.map((art) => {

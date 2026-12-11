@@ -1,0 +1,322 @@
+
+══ Environment
+  date:       Thu Dec 10 03:56:53 PM UTC 2026
+  host:       srv1422430.hstgr.cloud
+  folder:     /root/DTFMockupCreater
+  git:        vault-printshop-views @ 163936b Merge remote-tracking branch 'origin/master' into vault-printshop-views
+  compose:    5.1.3
+  cpu cores:  4
+                 total        used        free      shared  buff/cache   available
+  Mem:            15Gi       9.5Gi       2.0Gi       403Mi       4.5Gi       5.8Gi
+  Swap:          4.0Gi       3.9Gi        56Mi
+  Filesystem      Size  Used Avail Use% Mounted on
+  /dev/sda4       199G  162G   38G  82% /
+
+══ Containers
+  NAME                             IMAGE                                                                     COMMAND                  SERVICE       CREATED          STATUS                           PORTS
+  dtfmockupcreater-app-1           dtfmockupcreater-app                                                      "docker-php-entrypoi…"   app           12 seconds ago   Up 1 second                      0.0.0.0:8095->80/tcp, [::]:8095->80/tcp
+  dtfmockupcreater-print-ready-1   dtfmockupcreater-print-ready                                              "uvicorn app.main:ap…"   print-ready   12 seconds ago   Up 1 second (health: starting)   8000/tcp
+  dtfmockupcreater-render-api-1    dtfmockupcreater-render-api                                               "docker-entrypoint.s…"   render-api    4 weeks ago      Up 9 days                        127.0.0.1:8104->8080/tcp
+  dtfmockupcreater-vault-sync-1    sha256:036d7da232d85728d96857c64693655048a740e447081d86c09b56bc31b9a9f5   "docker-php-entrypoi…"   vault-sync    3 days ago       Up 3 days                        80/tcp
+  [PASS] app container exists
+  [PASS] print-ready container exists
+  print-ready: running health=starting restarts=0
+  [WARN] print-ready healthcheck still starting — wait 30s and re-run
+dtfmockupcreater-print-ready-1: CPU 63.44%  MEM 142.6MiB / 6GiB
+dtfmockupcreater-app-1: CPU 0.00%  MEM 22.39MiB / 15.36GiB
+
+══ Configuration
+  [PASS] PRINT_READY_TOKEN set and identical in both containers (fingerprint 777bb3a15fb7)
+  [PASS] app has PRINT_READY_URL=http://print-ready:8000
+  /app/models:
+  total 110008
+  drwxr-xr-x 2 root root       107 Dec  7 15:24 .
+  drwxr-xr-x 1 root root        22 Dec  9 12:47 ..
+  -rw-r--r-- 1 root root   4885111 Dec  7 15:24 realesr-general-wdn-x4v3.pth
+  -rw-r--r-- 1 root root   4885111 Dec  7 15:24 realesr-general-x4v3.pth
+  -rw-r--r-- 1 root root 102873665 Dec  7 15:27 swinir-color-jpeg-car.pth
+  
+  /app/profiles:
+  total 4
+  drwxr-xr-x 2 root root  23 Dec  7 14:47 .
+  drwxr-xr-x 1 root root  22 Dec  9 12:47 ..
+  -rw-r--r-- 1 root root 481 Dec  7 14:47 README.md
+  [PASS] Real-ESRGAN weights present
+  [PASS] /data volume writable
+  torch 2.15.0+cpu | threads 4 | opencv 5.1.0 | pillow 13.0.0 | numpy 2.5.4 | spandrel 0.4.2
+
+══ App container → service (network + token)
+  GET /health -> HTTP/1.1 200 OK
+  GET /capabilities -> HTTP/1.1 200 OK
+  [PASS] app reaches print-ready with its token
+  No syntax errors detected in /var/www/html/api/print-ready.php
+  [PASS] PHOTOCRAFT_QA_KEY set in app
+  QA API → HTTP 200
+  score 100 band ready, 13 checks
+  [PASS] QA API reachable with the configured key
+  [PASS] frontend bundle contains the Print Ready page
+  php upload_max_filesize=300M post_max_size=300M
+
+══ Smoke test inside the service (all 8 steps, real models)
+Print Ready smoke test → http://127.0.0.1:8000  (token set)
+
+── Service
+  [PASS] health endpoint — HTTP 200
+  [PASS] capabilities (token accepted) — HTTP 200 
+  [PASS] Real-ESRGAN loaded — Real-ESRGAN realesr-general-x4v3
+   SwinIR: {'available': True, 'error': None}
+   printer profiles: none
+   limits: {'max_upload_mb': 300, 'max_input_mp': 120.0, 'max_output_mp': 60.0, 'ai_max_input_mp': 2.0, 'swinir_max_input_mp': 1.0}
+  [PASS] wrong token rejected — HTTP 403
+
+── Default size (artwork 10.75" wide)
+   options: {"upscale": "off"}
+  [PASS] Default size (artwork 10.75" wide): job accepted — HTTP 200 
+   job id: 94e05e976b4e44be99ca3e0297ca11cf
+   … running  step=inspect 0%
+   … running  step=upscale 25%
+   … running  step=upscale 38%
+   … running  step=edges 50%
+   … running  step=export 88%
+   … done     step=export 100%
+   inspect  warn       0.15s  800x800, alpha used=True, sharp=sharp, noise σ=0.0, jpeg=none, edges=jagged (no anti-aliasing)
+   upscale  done       3.15s  engine=Lanczos, guard=None%, model=Nones
+   restore  done       4.52s  cleanup=no, sharpen=0.25
+   edges    done       1.35s  halo fixed=0, smoothed=True, specks=0
+   color    done        0.3s  none (colours unchanged)
+   sizing   done           s  10.75"x10.75" @ 300.0 PPI → [3225, 3225] (×5.0312, method=lanczos)
+   dtf      done       0.35s  status=pass, transparency=pass; border=pass; semi=pass; min_line=pass; min_dot=pass; underbase_loss=pass
+   export   done       4.67s  png: 3225x3225 RGBA 300.0ppi valid=True, underbase: 3225x3225 L 300.0ppi valid=True
+   total 12.1s
+  [PASS] Default size (artwork 10.75" wide): completed
+   warnings: Edge quality: jagged (no anti-aliasing).
+  [PASS] default size: server validation — {"png": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}, "underbase": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}}
+  [PASS] default size: PNG downloads — 265613
+  [PASS] default size: PNG is RGBA — RGBA
+  [PASS] default size: PNG PPI — 300.00
+  [PASS] default size: PNG has ICC profile
+  [PASS] default size: PNG pixel size — (3225, 3225) expected (3225, 3225)
+   PNG 3225x3225, 0.3 MB
+  [PASS] default size: underbase same size
+  [PASS] default size: underbase inside artwork
+  [PASS] default size: preview_before available
+  [PASS] default size: preview_after available
+  [PASS] default size: artwork spans the full 10.75" — artwork columns 0..3224 of 3225
+   artwork printed size: 10.750" × 10.750"
+
+── Preservation (no resample)
+   options: {"target_width_in": 2.0, "ppi": 300, "edge_smooth": "off", "sharpen": "off", "restore": "off", "trim": false}
+  [PASS] Preservation (no resample): job accepted — HTTP 200 
+   job id: 600051fe607c4f3e9671490e96005d5d
+   … running  step=None 0%
+   … done     step=export 100%
+   inspect  warn       0.02s  600x600, alpha used=True, sharp=sharp, noise σ=0.0, jpeg=none, edges=jagged (no anti-aliasing)
+   upscale  skipped     0.0s  engine=none, guard=None%, model=Nones
+   restore  skipped     0.0s  cleanup=no, sharpen=no
+   edges    done        0.0s  halo fixed=0, smoothed=False, specks=0
+   color    done        0.0s  none (colours unchanged)
+   sizing   done           s  2.0"x2.0" @ 300.0 PPI → [600, 600] (×1.0, method=keep)
+   dtf      done       0.01s  status=pass, transparency=pass; border=pass; semi=pass; min_line=pass; min_dot=pass; underbase_loss=pass
+   export   done       0.08s  png: 600x600 RGBA 300.0ppi valid=True, underbase: 600x600 L 300.0ppi valid=True
+   total 1.0s
+  [PASS] Preservation (no resample): completed
+   warnings: Edge quality: jagged (no anti-aliasing).
+  [PASS] preservation: server validation — {"png": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}, "underbase": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}}
+  [PASS] preservation: PNG downloads — 6230
+  [PASS] preservation: PNG is RGBA — RGBA
+  [PASS] preservation: PNG PPI — 300.00
+  [PASS] preservation: PNG has ICC profile
+  [PASS] preservation: PNG pixel size — (600, 600) expected (600, 600)
+   PNG 600x600, 0.0 MB
+  [PASS] preservation: underbase same size
+  [PASS] preservation: underbase inside artwork
+  [PASS] preservation: preview_before available
+  [PASS] preservation: preview_after available
+  [PASS] preservation: alpha identical
+  [PASS] preservation: opaque colours identical
+
+── AI upscale ×4 + TIFF
+   options: {"target_width_in": 3.4133333333333336, "upscale": "auto", "export_tiff": true, "trim": false}
+  [PASS] AI upscale ×4 + TIFF: job accepted — HTTP 200 
+   job id: 8a0a92de04f94a07b33eb2890932acc9
+   … running  step=None 0%
+   … running  step=upscale 25%
+   … running  step=export 88%
+   … done     step=export 100%
+   inspect  warn       0.01s  256x256, alpha used=True, sharp=sharp, noise σ=0.0, jpeg=none, edges=jagged (no anti-aliasing)
+   upscale  done       1.86s  engine=Real-ESRGAN (realesr-general-x4v3, CPU, tiled), guard=0.0%, model=1.8s
+   restore  done        1.9s  cleanup=no, sharpen=0.25
+   edges    done       0.04s  halo fixed=0, smoothed=True, specks=0
+   color    done        0.0s  none (colours unchanged)
+   sizing   done           s  3.413"x3.413" @ 300.0 PPI → [1024, 1024] (×4.0, method=ai)
+   dtf      done       0.02s  status=pass, transparency=pass; border=pass; semi=pass; min_line=pass; min_dot=pass; underbase_loss=pass
+   export   done       0.62s  png: 1024x1024 RGBA 300.0ppi valid=True, tiff: 1024x1024 RGBA 300.0ppi valid=True, underbase: 1024x1024 L 300.0ppi valid=True
+   total 3.0s
+  [PASS] AI upscale ×4 + TIFF: completed
+   warnings: Edge quality: jagged (no anti-aliasing).
+  [PASS] ai upscale: server validation — {"png": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}, "tiff": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}, "underbase": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}}
+  [PASS] ai upscale: PNG downloads — 462380
+  [PASS] ai upscale: PNG is RGBA — RGBA
+  [PASS] ai upscale: PNG PPI — 300.00
+  [PASS] ai upscale: PNG has ICC profile
+  [PASS] ai upscale: PNG pixel size — (1024, 1024) expected (1024, 1024)
+   PNG 1024x1024, 0.5 MB
+  [PASS] ai upscale: underbase same size
+  [PASS] ai upscale: underbase inside artwork
+  [PASS] ai upscale: TIFF downloads — 682528
+  [PASS] ai upscale: TIFF keeps alpha
+  [PASS] ai upscale: preview_before available
+  [PASS] ai upscale: preview_after available
+  [PASS] ai upscale: Real-ESRGAN used — Real-ESRGAN (realesr-general-x4v3, CPU, tiled)
+  [PASS] ai upscale: black outline stays black
+
+── Explicit 6"x6" box, portrait art
+   options: {"target_width_in": 6, "target_height_in": 6, "upscale": "off", "trim": false}
+  [PASS] Explicit 6"x6" box, portrait art: job accepted — HTTP 200 
+   job id: ed9356d6554e40889f59d7b49b171209
+   … running  step=inspect 0%
+   … running  step=export 88%
+   … done     step=export 100%
+   inspect  warn       0.01s  300x400, alpha used=True, sharp=sharp, noise σ=0.0, jpeg=none, edges=jagged (no anti-aliasing)
+   upscale  done       0.22s  engine=Lanczos, guard=None%, model=Nones
+   restore  done       0.33s  cleanup=no, sharpen=0.25
+   edges    done       0.09s  halo fixed=0, smoothed=True, specks=0
+   color    done       0.01s  none (colours unchanged)
+   sizing   done           s  4.5"x6.0" @ 300.0 PPI → [1350, 1800] (×4.5, method=lanczos)
+   dtf      warn       0.04s  status=warn, transparency=pass; border=warn; semi=pass; min_line=pass; min_dot=pass; underbase_loss=pass
+   export   done       1.11s  png: 1350x1800 RGBA 300.0ppi valid=True, underbase: 1350x1800 L 300.0ppi valid=True
+   total 2.0s
+  [PASS] Explicit 6"x6" box, portrait art: completed
+   warnings: Edge quality: jagged (no anti-aliasing). | 83.6% of the canvas edge is transparent. Artwork touching the edge may be cut on the gang sheet.
+  [PASS] aspect box: server validation — {"png": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}, "underbase": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}}
+  [PASS] aspect box: PNG downloads — 99645
+  [PASS] aspect box: PNG is RGBA — RGBA
+  [PASS] aspect box: PNG PPI — 300.00
+  [PASS] aspect box: PNG has ICC profile
+  [PASS] aspect box: PNG pixel size — (1350, 1800) expected (1350, 1800)
+   PNG 1350x1800, 0.1 MB
+  [PASS] aspect box: underbase same size
+  [PASS] aspect box: underbase inside artwork
+  [PASS] aspect box: preview_before available
+  [PASS] aspect box: preview_after available
+
+── Noisy JPEG, no transparency
+   options: {"target_width_in": 2, "upscale": "off"}
+  [PASS] Noisy JPEG, no transparency: job accepted — HTTP 200 
+   job id: 3565aa29d49d4f93909b6071057ed916
+   … running  step=inspect 0%
+   … done     step=export 100%
+   inspect  warn       0.02s  500x500, alpha used=False, sharp=blurry, noise σ=0.0, jpeg=visible, edges=n/a
+   upscale  done       0.03s  engine=Lanczos, guard=None%, model=Nones
+   restore  done       0.26s  cleanup=OpenCV non-local means, sharpen=0.9
+   edges    skipped     0.0s  halo fixed=0, smoothed=False, specks=0
+   color    done        0.0s  none (colours unchanged)
+   sizing   done           s  2.0"x2.0" @ 300.0 PPI → [600, 600] (×1.2, method=lanczos)
+   dtf      failed     0.01s  status=fail, transparency=fail; border=warn; semi=pass; min_line=pass; min_dot=pass; underbase_loss=pass
+   export   done       0.17s  png: 600x600 RGBA 300.0ppi valid=True, underbase: 600x600 L 300.0ppi valid=True
+   total 1.0s
+  [PASS] Noisy JPEG, no transparency: completed
+   warnings: No transparency: every pixel is opaque, so the full rectangle will print, including its background. | The artwork is blurry; it will be sharpened, but lost detail cannot be fully recovered. | No transparent area: the whole rectangle will print. | 0.0% of the canvas edge is transparent. Artwork touching the edge may be cut on the gang sheet.
+  [PASS] jpeg: server validation — {"png": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}, "underbase": {"dimensions": true, "ppi": true, "mode": true, "alpha_preserved": true}}
+  [PASS] jpeg: PNG downloads — 184026
+  [PASS] jpeg: PNG is RGBA — RGBA
+  [PASS] jpeg: PNG PPI — 300.00
+  [PASS] jpeg: PNG has ICC profile
+  [PASS] jpeg: PNG pixel size — (600, 600) expected (600, 600)
+   PNG 600x600, 0.2 MB
+  [PASS] jpeg: underbase same size
+  [PASS] jpeg: underbase inside artwork
+  [PASS] jpeg: preview_before available
+  [PASS] jpeg: preview_after available
+  [PASS] jpeg: noise clean-up applied — Removed JPEG blockiness 9.90.
+  [PASS] jpeg: DTF flags missing transparency
+
+── Input validation
+  [PASS] rejects invalid PPI — HTTP 422
+  [PASS] rejects path in printer profile — HTTP 422
+
+── Not an image
+   options: {}
+  [PASS] Not an image: job accepted — HTTP 200 
+   job id: 00d7e3fe34fc43d98b95d7f2ca9921b5
+   … running  step=None 0%
+   … failed   step=inspect 0%
+   inspect  failed         s  
+   upscale  pending        s  
+   restore  pending        s  
+   edges    pending        s  
+   color    pending        s  
+   sizing   pending        s  
+   dtf      pending        s  
+   export   pending        s  
+   total 1.0s
+  [PASS] Not an image: fails cleanly — This file is not an image the server can read (PNG, JPEG, WebP or TIFF expected).
+
+══ 77 passed, 0 failed
+  [PASS] smoke test
+
+══ Recent print-ready logs
+  print-ready-1  | INFO:     127.0.0.1:48342 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48346 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48372 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48388 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48392 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48420 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48430 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48436 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48448 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39618 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39632 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39638 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39654 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39660 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf/files/default-print-ready.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39662 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf/files/default-print-ready-underbase.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39670 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf/files/preview-before.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39674 - "GET /jobs/94e05e976b4e44be99ca3e0297ca11cf/files/preview-after.png HTTP/1.1" 200 OK
+  print-ready-1  | 2026-12-10 15:57:21,761 INFO print-ready: job 600051fe607c4f3e9671490e96005d5d queued: keep.png (0.0 MB)
+  print-ready-1  | INFO:     127.0.0.1:39688 - "POST /jobs HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39704 - "GET /jobs/600051fe607c4f3e9671490e96005d5d HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39720 - "GET /jobs/600051fe607c4f3e9671490e96005d5d HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39730 - "GET /jobs/600051fe607c4f3e9671490e96005d5d/files/keep-print-ready.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39736 - "GET /jobs/600051fe607c4f3e9671490e96005d5d/files/keep-print-ready-underbase.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39744 - "GET /jobs/600051fe607c4f3e9671490e96005d5d/files/preview-before.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39748 - "GET /jobs/600051fe607c4f3e9671490e96005d5d/files/preview-after.png HTTP/1.1" 200 OK
+  print-ready-1  | 2026-12-10 15:57:22,816 INFO print-ready: job 8a0a92de04f94a07b33eb2890932acc9 queued: small.png (0.0 MB)
+  print-ready-1  | INFO:     127.0.0.1:39762 - "POST /jobs HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39776 - "GET /jobs/8a0a92de04f94a07b33eb2890932acc9 HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39778 - "GET /jobs/8a0a92de04f94a07b33eb2890932acc9 HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39802 - "GET /jobs/8a0a92de04f94a07b33eb2890932acc9 HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39810 - "GET /jobs/8a0a92de04f94a07b33eb2890932acc9 HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39816 - "GET /jobs/8a0a92de04f94a07b33eb2890932acc9/files/small-print-ready.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39818 - "GET /jobs/8a0a92de04f94a07b33eb2890932acc9/files/small-print-ready-underbase.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39832 - "GET /jobs/8a0a92de04f94a07b33eb2890932acc9/files/small-print-ready.tif HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39846 - "GET /jobs/8a0a92de04f94a07b33eb2890932acc9/files/preview-before.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39856 - "GET /jobs/8a0a92de04f94a07b33eb2890932acc9/files/preview-after.png HTTP/1.1" 200 OK
+  print-ready-1  | 2026-12-10 15:57:25,973 INFO print-ready: job ed9356d6554e40889f59d7b49b171209 queued: portrait.png (0.0 MB)
+  print-ready-1  | INFO:     127.0.0.1:39858 - "POST /jobs HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39860 - "GET /jobs/ed9356d6554e40889f59d7b49b171209 HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:39870 - "GET /jobs/ed9356d6554e40889f59d7b49b171209 HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48694 - "GET /jobs/ed9356d6554e40889f59d7b49b171209 HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48698 - "GET /jobs/ed9356d6554e40889f59d7b49b171209/files/portrait-print-ready.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48702 - "GET /jobs/ed9356d6554e40889f59d7b49b171209/files/portrait-print-ready-underbase.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48704 - "GET /jobs/ed9356d6554e40889f59d7b49b171209/files/preview-before.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48714 - "GET /jobs/ed9356d6554e40889f59d7b49b171209/files/preview-after.png HTTP/1.1" 200 OK
+  print-ready-1  | 2026-12-10 15:57:28,146 INFO print-ready: job 3565aa29d49d4f93909b6071057ed916 queued: noisy.jpg (0.0 MB)
+  print-ready-1  | INFO:     127.0.0.1:48726 - "POST /jobs HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48742 - "GET /jobs/3565aa29d49d4f93909b6071057ed916 HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48752 - "GET /health HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48766 - "GET /jobs/3565aa29d49d4f93909b6071057ed916 HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48782 - "GET /jobs/3565aa29d49d4f93909b6071057ed916/files/noisy-print-ready.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48788 - "GET /jobs/3565aa29d49d4f93909b6071057ed916/files/noisy-print-ready-underbase.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48794 - "GET /jobs/3565aa29d49d4f93909b6071057ed916/files/preview-before.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48806 - "GET /jobs/3565aa29d49d4f93909b6071057ed916/files/preview-after.png HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48808 - "POST /jobs HTTP/1.1" 422 Unprocessable Entity
+  print-ready-1  | INFO:     127.0.0.1:48816 - "POST /jobs HTTP/1.1" 422 Unprocessable Entity
+  print-ready-1  | 2026-12-10 15:57:29,212 INFO print-ready: job 00d7e3fe34fc43d98b95d7f2ca9921b5 queued: fake.png (0.0 MB)
+  print-ready-1  | INFO:     127.0.0.1:48828 - "POST /jobs HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48830 - "GET /jobs/00d7e3fe34fc43d98b95d7f2ca9921b5 HTTP/1.1" 200 OK
+  print-ready-1  | INFO:     127.0.0.1:48850 - "GET /jobs/00d7e3fe34fc43d98b95d7f2ca9921b5 HTTP/1.1" 200 OK
+
+══ Summary
+  11 passed, 0 failed, 1 warnings
+  Full log: /root/DTFMockupCreater/print-ready-debug-20261210-155653.log

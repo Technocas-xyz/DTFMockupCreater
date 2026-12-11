@@ -36,7 +36,8 @@ Options -Indexes
     # Prevent MIME sniffing
     Header set X-Content-Type-Options "nosniff"
     # Prevent clickjacking
-    Header set X-Frame-Options "SAMEORIGIN"
+    # Framing: this site, Printshop and the CRM only (embed mode, owner-approved 10 Dec 2026)
+    Header set Content-Security-Policy "frame-ancestors 'self' https://printshop.decoinkssuite.com https://lms.decoinkssuite.com"
     # XSS Protection
     Header set X-XSS-Protection "1; mode=block"
     # Referrer policy

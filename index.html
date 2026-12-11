@@ -88,7 +88,7 @@
         }
 
         // 6. Prevent iframe embedding
-        if (window.top !== window.self) {
+        if (window.top !== window.self && !/[?&]embed=1(&|$)/.test(window.location.search)) {
           window.top.location = window.self.location;
         }
       })();

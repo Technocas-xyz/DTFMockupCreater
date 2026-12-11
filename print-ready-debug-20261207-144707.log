@@ -1,0 +1,22 @@
+
+══ Environment
+  date:       Mon Dec  7 02:47:07 PM UTC 2026
+  host:       srv1422430.hstgr.cloud
+  folder:     /root/DTFMockupCreater
+  git:        vault-printshop-views @ fcfb51c WIP: vault printshop views (saved from server)
+  compose:    5.1.3
+  cpu cores:  4
+                 total        used        free      shared  buff/cache   available
+  Mem:            15Gi       9.8Gi       288Mi       351Mi       6.0Gi       5.6Gi
+  Swap:          4.0Gi       4.0Gi        45Mi
+  Filesystem      Size  Used Avail Use% Mounted on
+  /dev/sda4       199G  160G   40G  81% /
+
+══ Containers
+  yaml: while scanning a simple key at line 24: line 27, column 3: could not find expected ':'
+  [FAIL] app container is not running (docker compose up -d --build)
+  [FAIL] print-ready container is not running
+  → start it:  docker compose up -d --build print-ready
+  → build log: docker compose build print-ready
+
+══ Stopping: nothing else can be tested without the service.

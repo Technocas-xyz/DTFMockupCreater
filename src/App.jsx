@@ -39,8 +39,14 @@ function App() {
   // ─── APP STATE (must be declared before any early returns — React hooks rule) ──
   // The vault is where a job starts — pick the customer's file first, then take
   // it to a tool. Opening on an empty editor made that the second step.
-  const [currentPage, setCurrentPage] = useState('vault');
+  // Embedded in Printshop / CRM (?embed=1&page=<id>): the host supplies the
+  // navigation, so show one page without the studio sidebar.
+  const embedParams = new URLSearchParams(window.location.search);
+  const isEmbedded = embedParams.get('embed') === '1';
+  const [currentPage, setCurrentPage] = useState(() => (isEmbedded && /^[a-z0-9-]+$/.test(embedParams.get('page') || '')) ? embedParams.get('page') : 'vault');
   const [sharedArtwork, setSharedArtwork] = useState(null);
+  // Several Vault files sent with "Move to GS"; the Gang Sheet places them once per key.
+  const [gangSheetBatch, setGangSheetBatch] = useState(null);
   const [artwork, setArtwork] = useState(null);
   const [artworkFile, setArtworkFile] = useState(null);
   const [selectedSize, setSelectedSize] = useState('L');
@@ -649,6 +655,12 @@ function App() {
   // every App render would re-run that effect mid-preparation.
   const clearPendingTaskArtworks = useCallback(() => setPendingTaskArtworks(null), []);
 
+  const sendVaultSelectionToGangSheet = (items) => {
+    if (!items?.length) return;
+    setGangSheetBatch({ key: Date.now(), items });
+    setCurrentPage('gangsheet');
+  };
+
   const sendVaultSelectionToTasks = (assets) => {
     if (!assets?.length) return;
     setPendingTaskArtworks(assets);
@@ -717,7 +729,7 @@ function App() {
     }
 
     if (currentPage === 'vault') {
-      return <Vault onOpenAsset={openVaultAsset} onSendToTasks={sendVaultSelectionToTasks} />;
+      return <Vault onOpenAsset={openVaultAsset} onSendToTasks={sendVaultSelectionToTasks} onSendToGangSheet={sendVaultSelectionToGangSheet} />;
     }
 
     if (currentPage === 'tasks') {
@@ -757,7 +769,7 @@ function App() {
     }
 
     if (currentPage === 'gangsheet') {
-      return <GangSheet sharedArtwork={sharedArtwork} onRegisterExport={registerGangsheetExport} />;
+      return <GangSheet sharedArtwork={sharedArtwork} incomingBatch={gangSheetBatch} onRegisterExport={registerGangsheetExport} />;
     }
 
     if (currentPage === 'gscalc') {
@@ -1057,8 +1069,8 @@ function App() {
   if (!authUser) return <Login onLogin={handleLogin} />;
 
   return (
-    <div className="app-layout">
-      <Sidebar currentPage={currentPage} onPageChange={(page) => { if (hasPageAccess(page)) setCurrentPage(page); }} authUser={authUser} onLogout={handleLogout} hasPageAccess={hasPageAccess} />
+    <div className={`app-layout${isEmbedded ? ' app-embedded' : ''}`}>
+      {isEmbedded ? null : <Sidebar currentPage={currentPage} onPageChange={(page) => { if (hasPageAccess(page)) setCurrentPage(page); }} authUser={authUser} onLogout={handleLogout} hasPageAccess={hasPageAccess} />}
       <main className="main-content">
         {hasPageAccess(currentPage) ? renderPage() : (
           <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100%',color:'#64748b'}}>

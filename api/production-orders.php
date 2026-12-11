@@ -48,7 +48,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $stmt->execute([$orderId]); $order = $stmt->fetch();
     if (!$order) { http_response_code(404); echo json_encode(['error'=>'DTF sales order not found']); exit; }
     $stmt = $db->prepare("SELECT i.id order_item_id,i.artwork_no,i.artwork_name,i.size,i.qty,i.unit_price,i.amount,
-                                a.id artwork_id,a.artwork_no stored_artwork_no,a.name stored_name,a.width_inches,a.height_inches,a.qty artwork_qty,
+                                a.id artwork_id,a.artwork_no stored_artwork_no,a.name stored_name,COALESCE(i.width_inches,a.width_inches) width_inches,COALESCE(i.height_inches,a.height_inches) height_inches,a.qty artwork_qty,
                                 CASE WHEN COALESCE(a.file_url,i.artwork_image,i.front_image) IS NULL THEN FALSE ELSE TRUE END has_image
                          FROM public.order_items_dtf i
                          LEFT JOIN LATERAL (SELECT * FROM public.artworks a WHERE a.order_id=i.order_id AND (a.artwork_no=i.artwork_no OR i.artwork_no IS NULL) ORDER BY (a.artwork_no=i.artwork_no) DESC,a.created_at LIMIT 1) a ON TRUE

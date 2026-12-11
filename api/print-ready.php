@@ -23,6 +23,61 @@ function prFail($status, $message) {
     exit;
 }
 
+// Full QA report into dtf.print_ready_qa_reports (score, band, summary, every
+// check and measurement, plus the Print Ready job it came from). Best effort:
+// a database problem is logged and never stops the QA answer reaching the page.
+function prSaveQaReport($qa, $jobId, $resultName, $user, $base, $token, $qaSeconds) {
+    try {
+        $job = null;
+        $c = curl_init("$base/jobs/$jobId");
+        curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HTTPHEADER => prHeaders($token), CURLOPT_CONNECTTIMEOUT => 5, CURLOPT_TIMEOUT => 15]);
+        $jb = curl_exec($c); curl_close($c);
+        if ($jb !== false) { $j = json_decode($jb, true); if (is_array($j) && isset($j['id'])) $job = $j; }
+        $checks = is_array($qa['checks'] ?? null) ? $qa['checks'] : [];
+        $count = function ($st) use ($checks) { return count(array_filter($checks, fn($k) => ($k['status'] ?? '') === $st)); };
+        $im = $qa['image'] ?? [];
+        $pin = $im['print_in'] ?? [null, null];
+        // Own connection, not getDB(): getDB() answers 500 and exits when the
+        // database is down, which would replace the QA reply the page is waiting for.
+        $u = parse_url(getenv('DATABASE_URL') ?: '');
+        if (!$u || !isset($u['host'], $u['path'])) throw new RuntimeException('DATABASE_URL missing');
+        $schema = getenv('DB_SCHEMA') ?: 'dtf';
+        if (!preg_match('/^[a-z_][a-z0-9_]*$/', $schema)) throw new RuntimeException('bad schema');
+        $db = new PDO(sprintf('pgsql:host=%s;port=%d;dbname=%s', $u['host'], $u['port'] ?? 5432, ltrim($u['path'], '/')),
+            urldecode($u['user'] ?? 'postgres'), urldecode($u['pass'] ?? ''),
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5]);
+        $db->exec("SET search_path TO {$schema}, public");
+        $db->exec("CREATE TABLE IF NOT EXISTS print_ready_qa_reports (id bigserial PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(), source text NOT NULL DEFAULT 'print_ready_page', run_label text, seq_no int, user_id bigint, username text, job_id text, source_filename text, result_filename text, status text NOT NULL DEFAULT 'done', error text, score int, band text, pass_count int, warn_count int, fail_count int, width_px int, height_px int, dpi numeric, print_w_in numeric, print_h_in numeric, has_alpha boolean, file_kb numeric, summary text, checks jsonb, measurements jsonb, report jsonb, job jsonb, print_ready_seconds numeric, qa_seconds numeric)");
+        $st = $db->prepare("INSERT INTO print_ready_qa_reports (source, user_id, username, job_id, source_filename, result_filename, status, score, band, pass_count, warn_count, fail_count, width_px, height_px, dpi, print_w_in, print_h_in, has_alpha, file_kb, summary, checks, measurements, report, job, print_ready_seconds, qa_seconds)
+            VALUES ('print_ready_page', :uid, :uname, :job_id, :src, :res, 'done', :score, :band, :p, :w, :f, :wpx, :hpx, :dpi, :pw, :ph, :alpha, :kb, :summary, CAST(:checks AS jsonb), CAST(:meas AS jsonb), CAST(:report AS jsonb), CAST(:job AS jsonb), :prs, :qas)");
+        $num = fn($v) => is_numeric($v) ? $v : null;
+        $st->execute([
+            ':uid' => isset($user['id']) && is_numeric($user['id']) ? (int)$user['id'] : null,
+            ':uname' => $user['username'] ?? ($user['email'] ?? null),
+            ':job_id' => $jobId,
+            ':src' => $job['filename'] ?? null,
+            ':res' => $resultName,
+            ':score' => isset($qa['score']) && is_numeric($qa['score']) ? (int)round($qa['score']) : null,
+            ':band' => $qa['band'] ?? null,
+            ':p' => $count('pass'), ':w' => $count('warn'), ':f' => $count('fail'),
+            ':wpx' => isset($im['width']) && is_numeric($im['width']) ? (int)$im['width'] : null,
+            ':hpx' => isset($im['height']) && is_numeric($im['height']) ? (int)$im['height'] : null,
+            ':dpi' => $num($im['dpi'] ?? null), ':pw' => $num($pin[0] ?? null), ':ph' => $num($pin[1] ?? null),
+            ':alpha' => isset($im['has_alpha']) ? ($im['has_alpha'] ? 'true' : 'false') : null,
+            ':kb' => $num($im['file_kb'] ?? null),
+            ':summary' => $qa['summary'] ?? null,
+            ':checks' => json_encode($checks),
+            ':meas' => json_encode($qa['measurements'] ?? null),
+            ':report' => json_encode($qa),
+            ':job' => $job ? json_encode($job) : null,
+            ':prs' => (isset($job['started'], $job['finished']) && is_numeric($job['started']) && is_numeric($job['finished'])) ? round($job['finished'] - $job['started'], 1) : null,
+            ':qas' => $qaSeconds,
+        ]);
+    } catch (Throwable $e) {
+        error_log('[print-ready] QA report not saved: ' . $e->getMessage());
+    }
+}
+
 $user = requireAuth();
 if (($user['role'] ?? '') !== 'superadmin' && !in_array('printready', $user['page_access'] ?? [], true)) {
     prFail(403, "You don't have access to the Print Ready page");
@@ -131,6 +186,7 @@ if ($action === 'qa') {
     fclose($fh);
     if (!$ok) { @unlink($tmp); prFail($status === 404 ? 404 : 502, 'The print-ready file could not be read' . ($error ? ": $error" : '')); }
 
+    $qaStarted = microtime(true);
     $curl = curl_init($qaUrl);
     curl_setopt_array($curl, [
         CURLOPT_RETURNTRANSFER => true,
@@ -145,6 +201,7 @@ if ($action === 'qa') {
     $error = curl_error($curl);
     curl_close($curl);
     @unlink($tmp);
+    $qaSeconds = round(microtime(true) - $qaStarted, 1);
 
     if ($body === false) prFail(502, 'The QA service is not reachable' . ($error ? ": $error" : ''));
     $data = json_decode($body, true);
@@ -155,6 +212,7 @@ if ($action === 'qa') {
         prFail($status === 401 || $status === 403 ? 502 : ($status ?: 502),
             'QA service: ' . ($detail ?: "HTTP $status"));
     }
+    prSaveQaReport($data, $jobId, $name, $user, $base, $token, $qaSeconds);
     header('Content-Type: application/json');
     echo $body;
     exit;

@@ -371,6 +371,7 @@ export function StudioPicked({ ticked, studio, onClear, children, promote }) {
   return (
     <div className={cn('avx-picked', promote && 'promote')}><b>{ticked.length} selected</b>
       {children}
+      <button type="button" onClick={() => studio.toGangSheet(ticked)} disabled={studio.toGs} title="Put every selected file on one gang sheet"><Grid3X3 size={15} />{studio.toGs ? 'Loading…' : `Move to GS (${ticked.length})`}</button>
       <button type="button" onClick={() => studio.sendToTasks(ticked)}><ClipboardList size={15} />Send to Task Management</button>
       <button type="button" onClick={() => studio.trash(ticked)} disabled={studio.trashing}><Archive size={15} />{studio.trashing ? 'Moving…' : 'Move to Trash'}</button>
       <button type="button" onClick={onClear}>Clear</button>
