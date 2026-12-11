@@ -160,14 +160,24 @@ print("  vault counts:", ", ".join(f"{k}={v}" for k, v in stats.items()))
 data = json.loads(get({"action": "view", "page": 1, "limit": 20})).get("data", {})
 rows = data.get("rows") or []
 print(f"  view total={data.get('total')} first page rows={len(rows)}")
-img = next((r for r in rows if (r.get("file_name") or "").lower().rsplit(".", 1)[-1] in ("png", "jpg", "jpeg", "webp", "tif", "tiff")), None)
-if not rows or img is None:
+imgs = [r for r in rows if (r.get("file_name") or "").lower().rsplit(".", 1)[-1] in ("png", "jpg", "jpeg", "webp", "tif", "tiff")]
+if not imgs:
     raise SystemExit("  no image rows on the first page")
-print(f"  sample: {img.get('file_name')} keys={sorted(img.keys())[:12]}")
-body = get({"action": "content", "id": img["id"]}, 300)
-print(f"  downloaded {len(body)} bytes, starts with {body[:8]!r}")
+# The largest image shows real download speed; the batch downloads exactly like this.
+img = max(imgs, key=lambda r: r.get("file_size_bytes") or 0)
+print(f"  sample: {img.get('file_name')}  index size {(img.get('file_size_bytes') or 0) / 1e6:.1f} MB")
+import time
+from app.batch import fetch_asset
+t0 = time.time()
+body = fetch_asset(img["id"], progress=lambda got, exp, att, s: None)
+dt = time.time() - t0
+print(f"  downloaded {len(body) / 1e6:.1f} MB in {dt:.1f}s ({len(body) / 1e6 / max(dt, 0.01):.2f} MB/s), starts with {body[:8]!r}")
+if img.get("file_size_bytes") and len(body) != img["file_size_bytes"]:
+    print(f"  NOTE: file is {len(body)} bytes but the Vault index says {img['file_size_bytes']} (index out of date)")
 if len(body) < 100:
     raise SystemExit("  download too small")
+if dt > 60:
+    print("  WARNING: downloads from the Vault are slow; each batch image will spend this long downloading")
 PY
 
 section "Smoke test inside the service (all 8 steps, real models)"

@@ -18,6 +18,7 @@ a running batch never doubles the memory use, and interactive jobs still get
 their turn between batch images.
 """
 import csv
+import http.client
 import io
 import json
 import logging
@@ -102,11 +103,73 @@ def list_assets(filters):
     return rows
 
 
-def fetch_asset(asset_id):
-    data = _vault("content", {"id": asset_id}, 300)
-    if len(data) > config.MAX_UPLOAD_MB * 1024 * 1024:
-        raise ValueError(f"File is larger than {config.MAX_UPLOAD_MB} MB")
-    return data
+def _complete_image(data):
+    """True when the bytes hold a whole image (its end marker is present)."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return b"IEND" in data[-16:]
+    if data[:2] == b"\xff\xd8":
+        return data.rstrip(b"\x00")[-2:] == b"\xff\xd9"
+    return False
+
+
+DOWNLOAD_ATTEMPTS = 3
+STALL_S = 120          # no data at all for this long → give up this attempt
+
+
+def fetch_asset(asset_id, progress=None):
+    """Download one Vault file, with retries.
+
+    The Vault streams from Nextcloud and announces the size its index holds.
+    A stream that stalls or drops is retried; a download that came up short
+    but holds a complete image (the index size was out of date) is accepted.
+    """
+    limit = config.MAX_UPLOAD_MB * 1024 * 1024
+    q = urllib.parse.urlencode({"action": "content", "id": asset_id})
+    url = f"{APP_URL}/api/nc-vault.php?{q}"
+    last_error = None
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        buf = bytearray()
+        expected = None
+        t0 = time.time()
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "*/*", "User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=STALL_S) as r:
+                expected = int(r.headers.get("Content-Length") or 0) or None
+                while True:
+                    try:
+                        chunk = r.read(1 << 20)
+                    except http.client.IncompleteRead as e:
+                        buf += e.partial
+                        raise
+                    if not chunk:
+                        break
+                    buf += chunk
+                    if len(buf) > limit:
+                        raise ValueError(f"File is larger than {config.MAX_UPLOAD_MB} MB")
+                    if progress:
+                        progress(len(buf), expected, attempt, time.time() - t0)
+            if expected and len(buf) < expected and not _complete_image(bytes(buf)):
+                raise http.client.IncompleteRead(bytes(buf), expected - len(buf))
+            return bytes(buf)
+        except ValueError:
+            raise
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 403, 404):
+                raise RuntimeError(f"The Vault refused the file (HTTP {e.code}): {e.read()[:200]!r}")
+            last_error = e
+        except (http.client.IncompleteRead, OSError, http.client.HTTPException) as e:
+            # Short body that is nonetheless a whole image: the index size is stale.
+            if buf and _complete_image(bytes(buf)):
+                log.info("asset %s: accepted %d bytes (index said %s)", asset_id, len(buf), expected)
+                return bytes(buf)
+            last_error = e
+        mb = len(buf) / 1e6
+        log.warning("asset %s download attempt %d failed after %.0fs at %.1f MB: %s",
+                    asset_id, attempt, time.time() - t0, mb, last_error)
+        if attempt < DOWNLOAD_ATTEMPTS:
+            time.sleep(5 * attempt)
+    raise RuntimeError(f"Download from the Vault failed {DOWNLOAD_ATTEMPTS} times "
+                       f"(last: {type(last_error).__name__}: {last_error})")
 
 
 def qa_call(url, key, filename, data):
@@ -342,9 +405,22 @@ class BatchStore:
             item["stage"] = text
             self._save(b)
 
+        shown = {"t": 0.0}
+
+        def dl_progress(got, expected, attempt, secs):
+            if time.time() - shown["t"] < 3:
+                return
+            shown["t"] = time.time()
+            of = f" / {expected / 1e6:.1f}" if expected else ""
+            again = f" (attempt {attempt})" if attempt > 1 else ""
+            speed = f", {got / 1e6 / max(secs, 0.1):.1f} MB/s" if secs > 2 else ""
+            item["job_progress"] = (got / expected) if expected else 0
+            stage(f"Downloading {got / 1e6:.1f}{of} MB{speed}{again}")
+
         try:
-            data = fetch_asset(item["asset_id"])
+            data = fetch_asset(item["asset_id"], progress=dl_progress)
             item["source_bytes"] = len(data)
+            item.pop("job_progress", None)
 
             # QA as it is now
             stage("QA of the original")

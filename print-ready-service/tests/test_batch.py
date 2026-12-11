@@ -51,7 +51,7 @@ def fake_qa(url, key, filename, data):
                         "value_str": f"{w}px"}]}
 
 
-def fake_fetch(asset_id):
+def fake_fetch(asset_id, progress=None):
     if asset_id == "broken":
         return b"not an image"
     return _png()
@@ -72,10 +72,12 @@ def test_vault_requests_name_the_service(monkeypatch):
     sent = []
 
     class Resp:
-        def __init__(self, body): self.body = body
+        def __init__(self, body): self.body, self.headers = body, {"Content-Length": str(len(body))}
         def __enter__(self): return self
         def __exit__(self, *a): return False
-        def read(self): return self.body
+        def read(self, n=None):
+            out, self.body = (self.body, b"") if n is None else (self.body[:n], self.body[n:])
+            return out
 
     def fake_urlopen(req, timeout=0):
         sent.append((req.full_url, req.get_header("User-agent")))
@@ -94,6 +96,56 @@ def test_vault_requests_name_the_service(monkeypatch):
     import re
     blocked = re.compile(r"wget|curl|libwww|python|scrapy|httpclient|java|fetch|axios|crawl|spider|bot|scrape", re.I)
     assert all(ua and not blocked.search(ua) for _, ua in sent)
+
+
+class _Stream:
+    """A Vault response: announces `announced` bytes, delivers `body`, then
+    either ends (stale index size) or drops the connection."""
+    def __init__(self, body, announced, drop):
+        self.body, self.headers, self.drop, self.announced = body, {"Content-Length": str(announced)}, drop, announced
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def read(self, n=None):
+        if self.body:
+            out, self.body = self.body[:n], self.body[n:]
+            return out
+        if self.drop:
+            import http.client
+            raise http.client.IncompleteRead(b"", 1)
+        return b""
+
+
+def test_download_retries_and_accepts_complete_short_files(monkeypatch):
+    monkeypatch.setattr(batch_mod.time, "sleep", lambda s: None)
+    png = _png()
+    calls = []
+
+    # 1. Dropped twice, then delivered in full: succeeds on attempt 3.
+    def flaky(req, timeout=0):
+        calls.append(1)
+        if len(calls) < 3:
+            return _Stream(png[:100], len(png), drop=True)
+        return _Stream(png, len(png), drop=False)
+    monkeypatch.setattr(batch_mod.urllib.request, "urlopen", flaky)
+    seen = []
+    assert batch_mod.fetch_asset("1", progress=lambda *a: seen.append(a)) == png and len(calls) == 3
+
+    # 2. Index says 11 MB, Nextcloud sends a whole (smaller) PNG: accepted at once.
+    calls.clear()
+    monkeypatch.setattr(batch_mod.urllib.request, "urlopen",
+                        lambda req, timeout=0: calls.append(1) or _Stream(png, 11_000_000, drop=True))
+    assert batch_mod.fetch_asset("2") == png and len(calls) == 1
+
+    # 3. Always cut off mid-file: three attempts, then a clear error.
+    calls.clear()
+    monkeypatch.setattr(batch_mod.urllib.request, "urlopen",
+                        lambda req, timeout=0: calls.append(1) or _Stream(png[:200], len(png), drop=True))
+    try:
+        batch_mod.fetch_asset("3")
+        raise AssertionError("expected failure")
+    except RuntimeError as exc:
+        assert "failed 3 times" in str(exc)
+    assert len(calls) == 3
 
 
 def test_batch_end_to_end(monkeypatch):
