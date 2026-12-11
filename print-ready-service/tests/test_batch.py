@@ -1,0 +1,132 @@
+"""Batch: list → run chunk by chunk → QA before/after → JSON + CSV.
+
+The Vault and the QA API are replaced with stubs; Print Ready itself runs for
+real through the same job queue the page uses.
+"""
+import csv
+import io
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+os.environ.setdefault("MODEL_DIR", str(Path(__file__).parent / "_no_models"))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import batch as batch_mod, main  # noqa: E402
+
+client = TestClient(main.app)
+
+
+def _png(w=160, h=120):
+    rgba = np.zeros((h, w, 4), np.uint8)
+    rgba[20:h - 20, 30:w - 30] = (10, 120, 200, 255)
+    buf = io.BytesIO()
+    Image.fromarray(rgba, "RGBA").save(buf, "PNG")
+    return buf.getvalue()
+
+
+ASSETS = [
+    {"id": f"a{i}", "file_name": f"AW-TST-000{i}-FNLA.png", "artwork_code": f"AW-TST-000{i}",
+     "entity_name": "Test Customer", "lifecycle_code": "FNLA"} for i in range(3)
+] + [{"id": "psd", "file_name": "layers.psd", "lifecycle_code": "SRC"},
+     {"id": "broken", "file_name": "broken.png", "lifecycle_code": "FNLA"}]
+
+QA_CALLS = []
+
+
+def fake_qa(url, key, filename, data):
+    QA_CALLS.append((filename, key))
+    with Image.open(io.BytesIO(data)) as im:
+        w, _ = im.size
+    score = 100 if w >= 1000 else 60          # the print-ready file is big → better score
+    return {"ok": True, "score": score, "band": "ready" if score == 100 else "fixable",
+            "checks": [{"id": "dpi", "label": "Resolution (DPI)", "status": "pass" if score == 100 else "warn",
+                        "value_str": f"{w}px"}]}
+
+
+def fake_fetch(asset_id):
+    if asset_id == "broken":
+        return b"not an image"
+    return _png()
+
+
+def _wait(bid, cond, timeout=180):
+    end = time.time() + timeout
+    while time.time() < end:
+        b = client.get(f"/batches/{bid}").json()
+        if cond(b):
+            return b
+        time.sleep(0.3)
+    raise AssertionError(f"timeout; last status {b['status']}")
+
+
+def test_batch_end_to_end(monkeypatch):
+    monkeypatch.setattr(batch_mod, "list_assets", lambda filters: ASSETS)
+    monkeypatch.setattr(batch_mod, "fetch_asset", fake_fetch)
+    monkeypatch.setattr(batch_mod, "qa_call", fake_qa)
+    qa_headers = {"X-QA-Key": "k", "X-QA-Url": "https://qa.example/api"}
+
+    r = client.post("/batches", json={"name": "Test batch", "lifecycle": "FNLA", "chunk_size": 2})
+    assert r.status_code == 200
+    bid = r.json()["id"]
+    b = _wait(bid, lambda b: b["status"] == "ready")
+    assert b["total"] == 5
+    assert b["counts"]["skipped"] == 1                       # the PSD
+    assert [c["from"] for c in b["chunks"]] == [1, 3, 5]
+
+    # QA key is required to run.
+    assert client.post(f"/batches/{bid}/run", json={}).status_code == 422
+
+    # Batch 1 only: items 1–2.
+    r = client.post(f"/batches/{bid}/run", json={}, headers=qa_headers)
+    assert r.status_code == 200 and r.json() == {"chunk": 0, "items": 2}
+    b = _wait(bid, lambda b: b["status"] != "running")
+    assert [it["status"] for it in b["items"]] == ["done", "done", "pending", "skipped", "pending"]
+    it = b["items"][0]
+    assert it["output_in"][0] == 10.75                       # standard width
+    assert it["qa_before"]["score"] == 60 and it["qa_after"]["score"] == 100
+    assert it["qa_after"]["checks"]["dpi"]["status"] == "pass"
+
+    # Next run picks the next chunk: item 3 (the PSD is skipped).
+    client.post(f"/batches/{bid}/run", json={}, headers=qa_headers)
+    b = _wait(bid, lambda b: b["status"] != "running")
+    assert b["items"][2]["status"] == "done"
+
+    # Last chunk: the broken file fails, the batch still finishes.
+    client.post(f"/batches/{bid}/run", json={}, headers=qa_headers)
+    b = _wait(bid, lambda b: b["status"] != "running")
+    assert b["items"][4]["status"] == "failed" and b["items"][4]["error"]
+    assert b["status"] == "done"
+    assert client.post(f"/batches/{bid}/run", json={}, headers=qa_headers).status_code == 409
+
+    # Full report and previews are kept per image.
+    detail = client.get(f"/batches/{bid}/items/0").json()
+    assert detail["qa_before"]["score"] == 60 and detail["qa_after"]["score"] == 100
+    assert detail["print_ready"]["sizing"]["report"]["width_in"] == 10.75
+    for kind in ("before", "after"):
+        p = client.get(f"/batches/{bid}/items/0/{kind}.png")
+        assert p.status_code == 200 and p.headers["content-type"] == "image/png"
+
+    # CSV: one row per image, before/after column per QA check.
+    text = client.get(f"/batches/{bid}/export.csv").text
+    rows = list(csv.reader(io.StringIO(text)))
+    assert len(rows) == 6
+    assert "Resolution (DPI) (before)" in rows[0] and "Resolution (DPI) (after)" in rows[0]
+    first = dict(zip(rows[0], rows[1]))
+    assert first["QA before score"] == "60" and first["QA after score"] == "100" and first["Score change"] == "40"
+    assert first["Resolution (DPI) (after)"].startswith("PASS")
+
+    # Print-ready jobs are cleaned up; the batch keeps only its JSON + previews.
+    from app import config
+    assert not list(config.DATA_DIR.glob("*/source.bin"))
+    assert json.loads((batch_mod.BATCH_DIR / bid / "batch.json").read_text())["status"] == "done"
+
+    assert client.delete(f"/batches/{bid}").status_code == 200
+    assert client.get(f"/batches/{bid}").status_code == 404

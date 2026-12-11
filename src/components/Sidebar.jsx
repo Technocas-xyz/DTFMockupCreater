@@ -9,6 +9,7 @@ const menuItems = [
     { icon: 'vault', label: 'Vault', page: 'vault' },
     { icon: 'bgremover', label: 'Artwork Editor', page: 'bgremover' },
     { icon: 'printready', label: 'Print Ready', page: 'printready' },
+    { icon: 'qa', label: 'Print Ready Batch', page: 'prbatch' },
     { icon: 'mockupv2', label: 'Mockup Preview', page: 'mockupv2' },
     { icon: 'garments', label: 'Garment Manager', page: 'garments' },
     { icon: 'designs', label: 'Batch Processor', page: 'batch' },

@@ -29,6 +29,16 @@ The page shows the 8 steps in this order. The pipeline runs them in the order th
 - **Preservation guard:** the Real-ESRGAN output is compared back against the source. Any area that changed more than restoration would explain falls back to a plain enlargement.
 - **Opaque pixels keep their colour:** halo repair only changes semi-transparent fringe pixels, so deliberate white or black outlines stay as drawn.
 
+## Batches (Print Ready Batch page)
+
+A batch is a fixed list of Vault assets, read through `http://app/api/central-artwork.php`, split into chunks (25 by default). You run each chunk when you choose. Every image goes through these stages:
+1. downloaded;
+2. QA-checked by the PhotoCraft QA API;
+3. made print ready with the standard settings (10.75" wide, 300 PPI);
+4. QA-checked again.
+
+Results are stored in `/data/batches/<id>/`: `batch.json`, a full report per image, and before/after previews. You can also export them as CSV with every QA check before and after. The full-size print files aren't kept. The PHP proxy passes the QA key along with each run, and the service holds it only in memory. After a restart, a running batch shows as paused; press Run to continue.
+
 ## Performance (CPU)
 
 Real-ESRGAN costs about 30–50 s per source megapixel. If a source above `AI_MAX_INPUT_MP` (default 4 MP) needs enlarging, Lanczos is used instead, and the report says so. Jobs run one at a time, and the rest wait in a queue.

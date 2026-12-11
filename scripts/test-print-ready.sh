@@ -143,6 +143,28 @@ b=io.BytesIO(); Image.fromarray(a).save(b,'PNG',dpi=(300,300)); sys.stdout.buffe
   $DC exec -T app sh -c 'php -r "echo \"  php upload_max_filesize=\".ini_get(\"upload_max_filesize\").\" post_max_size=\".ini_get(\"post_max_size\").\"\n\";"'
 fi
 
+section "Batch: service → Vault (lists assets and downloads one)"
+$DC exec -T print-ready python - <<'PY' && pass "print-ready can read the Vault list and download a file" || fail "print-ready cannot read the Vault through http://app/api/central-artwork.php"
+import json, os, urllib.request, urllib.parse
+app = os.environ.get("APP_INTERNAL_URL", "http://app").rstrip("/")
+def get(q, t=60):
+    with urllib.request.urlopen(f"{app}/api/central-artwork.php?{urllib.parse.urlencode(q)}", timeout=t) as r:
+        return r.read()
+data = json.loads(get({"action": "vault", "page": 1, "limit": 5}))
+rows = data.get("rows") or []
+print(f"  vault total={data.get('total')} first page rows={len(rows)}")
+facets = json.loads(get({"action": "facets"}))
+print("  types:", ", ".join(f"{l.get('key')}={l.get('files')}" for l in facets.get("lifecycles", [])))
+img = next((r for r in rows if (r.get("file_name") or "").lower().rsplit(".", 1)[-1] in ("png", "jpg", "jpeg", "webp", "tif", "tiff")), None)
+if not rows or img is None:
+    raise SystemExit("  no image rows on the first page")
+print(f"  sample: {img.get('file_name')} keys={sorted(img.keys())[:12]}")
+body = get({"action": "content", "id": img["id"]}, 300)
+print(f"  downloaded {len(body)} bytes, starts with {body[:8]!r}")
+if len(body) < 100:
+    raise SystemExit("  download too small")
+PY
+
 section "Smoke test inside the service (all 8 steps, real models)"
 SMOKE_ARGS=()
 [ -n "$VERBOSE" ] && SMOKE_ARGS+=("$VERBOSE")
