@@ -148,6 +148,43 @@ def test_download_retries_and_accepts_complete_short_files(monkeypatch):
     assert len(calls) == 3
 
 
+def test_upload_batch(monkeypatch):
+    monkeypatch.setattr(batch_mod, "qa_call", fake_qa)
+    # Uploaded batches must never touch the Vault.
+    monkeypatch.setattr(batch_mod, "fetch_asset", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Vault used")))
+    qa_headers = {"X-QA-Key": "k", "X-QA-Url": "https://qa.example/api"}
+
+    r = client.post("/batches/upload", json={"name": "Uploads", "chunk_size": 2})
+    assert r.status_code == 200
+    bid = r.json()["id"]
+    assert client.get(f"/batches/{bid}").json()["status"] == "uploading"
+    assert client.post(f"/batches/{bid}/run", json={}, headers=qa_headers).status_code == 409
+
+    for name, data in (("AW-ABC01-0007-FNLA.png", _png()), ("second.png", _png(200, 150)), ("notes.psd", b"8BPS....")):
+        r = client.post(f"/batches/{bid}/files", files={"file": (name, data, "application/octet-stream")})
+        assert r.status_code == 200, r.text
+    assert client.post(f"/batches/{bid}/files", files={"file": ("empty.png", b"", "image/png")}).status_code == 400
+
+    b = client.post(f"/batches/{bid}/finish").json()
+    assert b["status"] == "ready" and b["total"] == 3
+    b = client.get(f"/batches/{bid}").json()
+    assert b["items"][0]["artwork_code"] == "AW-ABC01-0007" and b["items"][0]["lifecycle"] == "FNLA"
+    assert b["items"][2]["status"] == "skipped"
+    assert b["filters"] == {"source": "upload"}
+    # No more files once finished.
+    assert client.post(f"/batches/{bid}/files", files={"file": ("late.png", _png(), "image/png")}).status_code == 409
+
+    client.post(f"/batches/{bid}/run", json={}, headers=qa_headers)
+    b = _wait(bid, lambda b: b["status"] != "running")
+    assert [it["status"] for it in b["items"]] == ["done", "done", "skipped"]
+    assert b["items"][0]["output_in"][0] == 10.75
+    assert b["items"][0]["qa_after"]["score"] == 100
+    # Originals of finished images are removed; the report and previews stay.
+    assert not list((batch_mod.BATCH_DIR / bid / "sources").glob("*.png"))
+    assert client.get(f"/batches/{bid}/items/1/after.png").status_code == 200
+    client.delete(f"/batches/{bid}")
+
+
 def test_batch_end_to_end(monkeypatch):
     monkeypatch.setattr(batch_mod, "list_assets", lambda filters: ASSETS)
     monkeypatch.setattr(batch_mod, "fetch_asset", fake_fetch)

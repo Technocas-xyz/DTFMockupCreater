@@ -49,6 +49,12 @@ function PrintReadyBatch() {
   const [statusFilter, setStatusFilter] = useState('');
   const [chunkFilter, setChunkFilter] = useState('');
   const [detailIdx, setDetailIdx] = useState(null);
+  const [mode, setMode] = useState('upload');           // 'upload' | 'vault'
+  const [files, setFiles] = useState([]);
+  const [upload, setUpload] = useState(null);           // { done, total, name, failed: [] }
+  const [autoStart, setAutoStart] = useState(true);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef(null);
   const pollRef = useRef(null);
 
   // ── data ──
@@ -120,6 +126,51 @@ function PrintReadyBatch() {
       setSelectedId(data.id);
       setForm((f) => ({ ...f, name: '' }));
     } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+
+  // Uploaded files: one request per file (each can be tens of MB), then finish.
+  const addFiles = (list) => {
+    const picked = Array.from(list || []).filter((f) => /\.(png|jpe?g|webp|tiff?)$/i.test(f.name));
+    setFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
+      return [...prev, ...picked.filter((f) => !seen.has(`${f.name}:${f.size}`))];
+    });
+  };
+
+  const createFromUploads = async () => {
+    if (!files.length || upload) return;
+    setBusy(true); setError('');
+    const failed = [];
+    try {
+      const created = await (await api('action=batch_upload_create', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: form.name, chunk_size: Number(form.chunk_size) || 25 }),
+      })).json();
+      setSelectedId(created.id);
+      for (let i = 0; i < files.length; i += 1) {
+        const f = files[i];
+        setUpload({ done: i, total: files.length, name: f.name, failed });
+        const body = new FormData();
+        body.append('file', f, f.name);
+        try {
+          await api(`action=batch_upload_file&id=${created.id}`, { method: 'POST', body });
+        } catch (e) { failed.push(`${f.name}: ${e.message}`); }
+      }
+      setUpload({ done: files.length, total: files.length, name: '', failed });
+      await api(`action=batch_upload_done&id=${created.id}`, { method: 'POST' });
+      const b = await loadBatch(created.id);
+      await loadList();
+      if (autoStart && b && b.counts?.pending > 0 && !runningId) {
+        await api(`action=batch_run&id=${created.id}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chunk: null }),
+        });
+        await loadBatch(created.id); await loadList();
+      }
+      setFiles([]);
+      setForm((f) => ({ ...f, name: '' }));
+      if (failed.length) setError(`${failed.length} file(s) could not be uploaded: ${failed.join(' · ')}`);
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); setUpload(null); }
   };
 
   const run = async (chunk = null, retryFailed = false) => {
@@ -207,7 +258,50 @@ function PrintReadyBatch() {
         <aside className="prb-side">
           <section className="prb-card">
             <h3>New batch</h3>
-            <label>Name<input value={form.name} placeholder="e.g. All finals — December" onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+            <div className="prb-mode">
+              <button className={mode === 'upload' ? 'active' : ''} onClick={() => setMode('upload')}>Upload files</button>
+              <button className={mode === 'vault' ? 'active' : ''} onClick={() => setMode('vault')}>From Vault</button>
+            </div>
+            <label>Name<input value={form.name} placeholder={mode === 'upload' ? 'e.g. Client finals — check' : 'e.g. All finals — December'} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+            {mode === 'upload' && (
+              <>
+                <div className={`prb-drop ${dragging ? 'dragging' : ''}`}
+                  onClick={() => fileInputRef.current?.click()}
+                  onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}>
+                  {files.length
+                    ? <span><b>{files.length}</b> file(s) · {(files.reduce((s, f) => s + f.size, 0) / 1e6).toFixed(1)} MB<br /><small>Click or drop to add more</small></span>
+                    : <span>Drop artworks here or click to choose<br /><small>PNG, JPEG, WebP, TIFF · many at once</small></span>}
+                </div>
+                <input ref={fileInputRef} type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/tiff,.tif,.tiff"
+                  onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+                {files.length > 0 && (
+                  <ul className="prb-files">
+                    {files.slice(0, 50).map((f, i) => (
+                      <li key={`${f.name}:${f.size}`}>
+                        <span title={f.name}>{f.name}</span><small>{(f.size / 1e6).toFixed(1)} MB</small>
+                        <button onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))} disabled={!!upload} aria-label="Remove">×</button>
+                      </li>
+                    ))}
+                    {files.length > 50 && <li className="prb-muted">…and {files.length - 50} more</li>}
+                  </ul>
+                )}
+                <label>Images per batch<input type="number" min="1" max="200" value={form.chunk_size} onChange={(e) => setForm({ ...form, chunk_size: e.target.value })} /></label>
+                <label className="prb-check"><input type="checkbox" checked={autoStart} onChange={(e) => setAutoStart(e.target.checked)} />Start batch 1 as soon as the upload finishes</label>
+                {upload && (
+                  <div className="prb-upload">
+                    <span>Uploading {Math.min(upload.done + 1, upload.total)} of {upload.total}{upload.name ? ` · ${upload.name}` : ''}</span>
+                    <span className="prb-bar"><span style={{ width: `${(upload.done / upload.total) * 100}%` }} /></span>
+                  </div>
+                )}
+                <p className="prb-hint">Uploaded files skip the Vault download. Keep this page open until the upload finishes; processing then runs on the server. Each original is deleted once its image is done.</p>
+                <button className="prb-btn prb-btn-primary" onClick={createFromUploads} disabled={busy || !files.length}>
+                  {upload ? 'Uploading…' : `Upload ${files.length || ''} and create batch`}
+                </button>
+              </>
+            )}
+            {mode === 'vault' && (<>
             <label>Vault tab
               <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
                 {CATEGORIES.map((c) => {
@@ -225,6 +319,7 @@ function PrintReadyBatch() {
             <label>Images per batch<input type="number" min="1" max="200" value={form.chunk_size} onChange={(e) => setForm({ ...form, chunk_size: e.target.value })} /></label>
             <p className="prb-hint">The file list is fixed when you create it. Batches run one at a time when you press Run. Allow about 1–3 minutes per image. Only PNG, JPEG, WebP and TIFF files are processed; other files are listed as skipped.</p>
             <button className="prb-btn prb-btn-primary" onClick={create} disabled={busy}>Create batch</button>
+            </>)}
           </section>
 
           <section className="prb-card prb-list">
@@ -254,7 +349,7 @@ function PrintReadyBatch() {
                   <div>
                     <h2>{batch.name}</h2>
                     <p className="prb-hint">
-                      Created {fmtDate(batch.created)} · {categoryLabel(batch.filters?.category)}
+                      Created {fmtDate(batch.created)} · {batch.filters?.source === 'upload' ? 'Uploaded files' : categoryLabel(batch.filters?.category)}
                       {batch.filters?.status ? ` · ${STATUSES.find((s) => s.value === batch.filters.status)?.label || batch.filters.status}` : ''}
                       {batch.filters?.search ? ` · “${batch.filters.search}”` : ''} · {batch.chunk_size} per batch
                     </p>
@@ -273,6 +368,7 @@ function PrintReadyBatch() {
                 </div>
                 {otherRunning && <p className="prb-note">Another batch is running. Only one runs at a time.</p>}
                 {batch.status === 'listing' && <p className="prb-note">Reading the file list from the Vault…</p>}
+                {batch.status === 'uploading' && <p className="prb-note">Files are being uploaded to this batch…</p>}
                 {batch.error && <p className="prb-note prb-note-error">{batch.error}</p>}
                 {batch.note && <p className="prb-note">{batch.note}</p>}
 

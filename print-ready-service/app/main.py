@@ -5,6 +5,7 @@ over the Docker network. It is never published on a host port.
 """
 import hmac
 import json
+import uuid
 import logging
 import re
 import threading
@@ -164,6 +165,52 @@ async def create_batch(request: Request):
     filters = {k: str(body[k])[:200] for k in FILTER_KEYS if body.get(k)}
     b = batches.create(body.get("name"), filters, chunk)
     return {"id": b["id"], "status": b["status"]}
+
+
+@app.post("/batches/upload")
+async def create_upload_batch(request: Request):
+    body = await request.json()
+    try:
+        chunk = int(body.get("chunk_size") or 25)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "chunk_size must be a number")
+    if not 1 <= chunk <= 200:
+        raise HTTPException(422, "chunk_size must be between 1 and 200")
+    b = batches.create_upload(body.get("name"), chunk)
+    return {"id": b["id"], "status": b["status"]}
+
+
+@app.post("/batches/{batch_id}/files")
+async def add_batch_file(batch_id: str, file: UploadFile = File(...)):
+    _batch_or_404(batch_id)
+    filename = (file.filename or "artwork").split("/")[-1].split("\\")[-1][:200]
+    tmp = batches._dir(batch_id) / "sources" / f".upload-{uuid.uuid4().hex}"
+    limit = config.MAX_UPLOAD_MB * 1024 * 1024
+    size = 0
+    with open(tmp, "wb") as fh:
+        while chunk := await file.read(1 << 20):
+            size += len(chunk)
+            if size > limit:
+                fh.close()
+                tmp.unlink(missing_ok=True)
+                raise HTTPException(413, f"{filename} is larger than {config.MAX_UPLOAD_MB} MB")
+            fh.write(chunk)
+    if size == 0:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, f"{filename} is empty")
+    try:
+        item = batches.add_file(batch_id, filename, tmp)
+    except ValueError as exc:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(409, str(exc))
+    return {"idx": item["idx"], "status": item["status"]}
+
+
+@app.post("/batches/{batch_id}/finish")
+def finish_upload_batch(batch_id: str):
+    _batch_or_404(batch_id)
+    b = batches.finish_upload(batch_id)
+    return {"id": b["id"], "status": b["status"], "total": b["total"]}
 
 
 @app.get("/batches/{batch_id}")

@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -238,7 +239,7 @@ class BatchStore:
             except Exception:
                 continue
             changed = False
-            if b.get("status") in ("running", "listing"):
+            if b.get("status") in ("running", "listing", "uploading"):
                 b["status"] = "paused" if b.get("items") else "failed"
                 b["note"] = "The service restarted; press Run to continue."
                 changed = True
@@ -326,6 +327,63 @@ class BatchStore:
                 batch["error"] = f"Could not read the Vault: {exc}"
         self._save(batch)
 
+    # ── batches from uploaded files (no Vault download) ──
+    def create_upload(self, name, chunk_size):
+        bid = uuid.uuid4().hex
+        for sub in ("items", "sources"):
+            (self._dir(bid) / sub).mkdir(parents=True, exist_ok=True)
+        batch = {
+            "id": bid, "name": (name or "").strip()[:120] or time.strftime("Upload %Y-%m-%d %H:%M"),
+            "created": _now(), "status": "uploading", "filters": {"source": "upload"},
+            "chunk_size": int(chunk_size), "total": 0, "items": [], "note": None, "error": None,
+            "options": Options().model_dump(),
+        }
+        with self.lock:
+            self.batches[bid] = batch
+        self._save(batch)
+        return batch
+
+    def add_file(self, bid, filename, tmp_path):
+        with self.lock:
+            b = self.batches.get(bid)
+            if not b:
+                raise KeyError(bid)
+            if b["status"] != "uploading":
+                raise ValueError("This batch is no longer accepting files.")
+            idx = len(b["items"])
+            ext = _ext(filename)
+            ok = ext in IMAGE_EXT
+            dest = self._dir(bid) / "sources" / f"{idx}.{ext or 'bin'}"
+            shutil.move(str(tmp_path), dest)
+            m = re.search(r"(AW-[A-Z0-9]+-\d{3,5})(?:-([A-Z]{2,5}))?", filename or "", re.I)
+            item = {
+                "idx": idx, "asset_id": None, "file_name": filename,
+                "artwork_code": m.group(1).upper() if m else None, "customer": None,
+                "lifecycle": (m.group(2) or "").upper() if m and m.group(2) else None,
+                "source_file": dest.name, "source_bytes": dest.stat().st_size,
+                "status": "pending" if ok else "skipped",
+                "error": None if ok else "Not a raster image (PNG, JPEG, WebP or TIFF only)",
+            }
+            if not ok:
+                dest.unlink(missing_ok=True)
+                item.pop("source_file")
+            b["items"].append(item)
+            b["total"] = len(b["items"])
+        self._save(b)
+        return item
+
+    def finish_upload(self, bid):
+        with self.lock:
+            b = self.batches.get(bid)
+            if not b:
+                raise KeyError(bid)
+            if b["status"] == "uploading":
+                b["status"] = "ready" if b["items"] else "failed"
+                if not b["items"]:
+                    b["error"] = "No files were uploaded."
+        self._save(b)
+        return b
+
     def delete(self, bid):
         with self.lock:
             if self.running == bid:
@@ -348,6 +406,8 @@ class BatchStore:
                 raise KeyError(bid)
             if b["status"] == "listing":
                 raise ValueError("The asset list is still being read; try again in a moment.")
+            if b["status"] == "uploading":
+                raise ValueError("Files are still being uploaded to this batch.")
             if self.running:
                 raise ValueError("Another batch is running. Pause it or wait for it to finish.")
             todo_states = {"pending", "failed"} if retry_failed else {"pending"}
@@ -417,8 +477,14 @@ class BatchStore:
             item["job_progress"] = (got / expected) if expected else 0
             stage(f"Downloading {got / 1e6:.1f}{of} MB{speed}{again}")
 
+        source_file = self._dir(b["id"]) / "sources" / item["source_file"] if item.get("source_file") else None
         try:
-            data = fetch_asset(item["asset_id"], progress=dl_progress)
+            if source_file:
+                if not source_file.is_file():
+                    raise RuntimeError("The uploaded file is no longer on the server; upload it again.")
+                data = source_file.read_bytes()
+            else:
+                data = fetch_asset(item["asset_id"], progress=dl_progress)
             item["source_bytes"] = len(data)
             item.pop("job_progress", None)
 
@@ -487,6 +553,10 @@ class BatchStore:
                 report["qa_after"] = {"error": str(exc)}
             item["qa_after"] = qa_summary(report["qa_after"])
             item["status"] = "done"
+            # The report and previews are kept; the uploaded original is not
+            # needed any more (failed ones stay, so Retry failed works).
+            if source_file:
+                source_file.unlink(missing_ok=True)
         except Exception as exc:
             log.warning("batch %s item %s failed: %s", b["id"], idx, exc)
             item["status"] = "failed"

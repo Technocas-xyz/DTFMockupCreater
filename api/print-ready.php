@@ -93,7 +93,7 @@ $token = trim(getenv('PRINT_READY_TOKEN') ?: '');
 $jobId = $_GET['id'] ?? '';
 
 $idActions = ['status', 'file', 'delete', 'qa', 'batch_get', 'batch_run', 'batch_pause', 'batch_delete',
-              'batch_item', 'batch_preview', 'batch_export'];
+              'batch_item', 'batch_preview', 'batch_export', 'batch_upload_file', 'batch_upload_done'];
 if (in_array($action, $idActions, true) && !preg_match('/^[0-9a-f]{32}$/', $jobId)) {
     prFail(400, 'Invalid job id');
 }
@@ -239,6 +239,32 @@ if ($action === 'batch_create') {
     if (!is_array($in)) prFail(400, 'JSON body required');
     error_log(sprintf('[print-ready] %s created batch "%s"', $user['username'] ?? '?', $in['name'] ?? ''));
     prJson('POST', "$base/batches", $token, json_encode($in), 30, ['Content-Type: application/json']);
+}
+// Batch from uploaded files: create, then one file per request (each can be
+// large), then finish.
+if ($action === 'batch_upload_create') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') prFail(405, 'POST required');
+    $in = json_decode(file_get_contents('php://input'), true);
+    if (!is_array($in)) prFail(400, 'JSON body required');
+    error_log(sprintf('[print-ready] %s created upload batch "%s"', $user['username'] ?? '?', $in['name'] ?? ''));
+    prJson('POST', "$base/batches/upload", $token, json_encode($in), 30, ['Content-Type: application/json']);
+}
+if ($action === 'batch_upload_file') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') prFail(405, 'POST required');
+    if (!isset($_FILES['file']) || $_FILES['file']['error'] !== UPLOAD_ERR_OK) {
+        $code = $_FILES['file']['error'] ?? 'missing';
+        prFail(400, in_array($code, [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)
+            ? 'The file is larger than this server accepts'
+            : "A file is required (upload error: $code)");
+    }
+    $name = preg_replace('/[^\w.\- ()]+/u', '_', basename($_FILES['file']['name'] ?: 'artwork.png'));
+    prJson('POST', "$base/batches/$jobId/files", $token, [
+        'file' => new CURLFile($_FILES['file']['tmp_name'], $_FILES['file']['type'] ?: 'application/octet-stream', $name),
+    ], 300);
+}
+if ($action === 'batch_upload_done') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') prFail(405, 'POST required');
+    prJson('POST', "$base/batches/$jobId/finish", $token, '', 30);
 }
 if ($action === 'batch_run') {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') prFail(405, 'POST required');
