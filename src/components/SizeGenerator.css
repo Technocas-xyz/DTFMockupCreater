@@ -40,6 +40,10 @@
 .sg-thumb { width: 72px; height: 72px; border-radius: 6px; border: 1px solid #e2e8f0; display: flex; align-items: center; justify-content: center; overflow: hidden;
   background: repeating-conic-gradient(#f1f5f9 0% 25%, #fff 0% 50%) 50% / 12px 12px; }
 .sg-thumb img { height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
+/* The dashed line is the edge of the file's canvas, so the trim can be seen. */
+.sg-thumb img, .sg-drop img { outline: 1px dashed #2563eb; outline-offset: 0; }
+.sg-thumb.sg-dark, .sg-drop.sg-dark { background: repeating-conic-gradient(#334155 0% 25%, #475569 0% 50%) 50% / 12px 12px; }
+.sg-thumb.sg-dark img, .sg-drop.sg-dark img { outline-color: #93c5fd; }
 .sg-thumb-result { width: 56px; height: 56px; flex-shrink: 0; }
 .sg-thumb-result img { width: 100%; }
 

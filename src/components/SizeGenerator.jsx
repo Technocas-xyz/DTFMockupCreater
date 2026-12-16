@@ -139,7 +139,15 @@ async function readGarment(file) {
     const canvas = drawRegion(img, trim.x, trim.y, trim.w, trim.h, cw, ch);
     const k = Math.min(1, PROXY_LONG / Math.max(cw, ch));
     const proxy = k < 1 ? renderResized(canvas, Math.max(1, Math.round(cw * k)), Math.max(1, Math.round(ch * k))) : canvas;
+    // A white or very light garment vanishes on the light checkerboard, so the
+    // previews switch to a dark one for it.
+    const pd = pixelsOf(proxy);
+    let lum = 0; let n = 0;
+    for (let i = 0; i < pd.length; i += 16) {
+      if (pd[i + 3] > 128) { lum += 0.299 * pd[i] + 0.587 * pd[i + 1] + 0.114 * pd[i + 2]; n += 1; }
+    }
     return {
+      light: n > 0 && lum / n > 185,
       canvas, proxy, original: { w, h }, trim, reducedFrom: r < 1 ? { w: trim.w, h: trim.h } : null,
       removed: { left: trim.x, top: trim.y, right: w - trim.x - trim.w, bottom: h - trim.y - trim.h },
       preview: proxy.toDataURL('image/png'),
@@ -311,7 +319,7 @@ function SizeGenerator() {
           <section className="sg-card">
             <h3>1 · Garment image</h3>
             <div
-              className={`sg-drop ${dragging ? 'dragging' : ''}`}
+              className={`sg-drop ${dragging ? 'dragging' : ''} ${source?.light ? 'sg-dark' : ''}`}
               onClick={() => inputRef.current?.click()}
               onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
               onDragLeave={() => setDragging(false)}
@@ -433,7 +441,7 @@ function SizeGenerator() {
                                   <td><input type="checkbox" checked={selected.has(s)} disabled={busy} onChange={() => toggle(s)} aria-label={`Generate ${s}`} /></td>
                                   <td><b>{s}</b></td>
                                   <td>
-                                    <div className="sg-thumb">
+                                    <div className={`sg-thumb ${source.light ? 'sg-dark' : ''}`}>
                                       {thumbs[s] && <img src={thumbs[s]} alt={s} style={{ width: `${Math.max(12, (p.width / maxWidthIn) * 100)}%` }} />}
                                     </div>
                                   </td>
@@ -470,7 +478,7 @@ function SizeGenerator() {
                   <ul className="sg-results">
                     {results.map((r) => (
                       <li key={r.size}>
-                        <div className="sg-thumb sg-thumb-result"><img src={r.url} alt={r.size} /></div>
+                        <div className={`sg-thumb sg-thumb-result ${source.light ? 'sg-dark' : ''}`}><img src={r.url} alt={r.size} /></div>
                         <div className="sg-result-text">
                           <b>{r.name}</b>
                           <span>{r.w} × {r.h}px · garment {fmt(r.length)}&quot; × {fmt(r.width)}&quot; · {kb(r.blob.size)}{r.capped ? ' · capped at 6000px' : ''}</span>
