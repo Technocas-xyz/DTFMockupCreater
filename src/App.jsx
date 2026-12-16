@@ -10,6 +10,7 @@ import QADefectAnalysis from './components/QADefectAnalysis';
 import BGRemover from './components/BGRemover';
 import PrintReady from './components/PrintReady';
 import PrintReadyBatch from './components/PrintReadyBatch';
+import SizeGenerator from './components/SizeGenerator';
 import GarmentManager from './components/GarmentManager';
 import GangSheet from './components/GangSheet';
 import AIArtworkLab from './components/AIArtworkLab';
@@ -343,7 +344,7 @@ function App() {
           email: 'dev@localhost',
           full_name: 'Local Developer',
           role: 'superadmin',
-          page_access: ['vault','bgremover','printready','prbatch','qa','orders','garments','gangsheet','gscalc','gsoptimize','contrast','ailab','users','mockupv2','batch','garment-types'],
+          page_access: ['vault','bgremover','printready','prbatch','sizegen','qa','orders','garments','gangsheet','gscalc','gsoptimize','contrast','ailab','users','mockupv2','batch','garment-types'],
         };
         if (active) { setAuthUser(devUser); setAuthToken('dev-token'); setAuthLoading(false); }
         return;
@@ -445,7 +446,7 @@ function App() {
   // the editor and the task list used to land on "You don't have access to this
   // page" with a perfectly usable sidebar beside it. Follow the sidebar's own
   // order and open the first page this person is allowed to see.
-  const PAGE_ORDER = ['tasks', 'vault', 'bgremover', 'printready', 'prbatch', 'mockupv2', 'gangsheet', 'garments', 'batch', 'gscalc', 'gsoptimize', 'qa', 'contrast', 'ailab', 'orders', 'garment-types', 'users'];
+  const PAGE_ORDER = ['tasks', 'vault', 'bgremover', 'printready', 'prbatch', 'mockupv2', 'sizegen', 'gangsheet', 'garments', 'batch', 'gscalc', 'gsoptimize', 'qa', 'contrast', 'ailab', 'orders', 'garment-types', 'users'];
   useEffect(() => {
     if (!authUser || !authVerified || hasPageAccess(currentPage)) return;
     const landing = PAGE_ORDER.find(hasPageAccess);
@@ -731,6 +732,10 @@ function App() {
 
     if (currentPage === 'prbatch') {
       return <PrintReadyBatch />;
+    }
+
+    if (currentPage === 'sizegen') {
+      return <SizeGenerator onOpenGarmentManager={() => setCurrentPage('garments')} />;
     }
 
     if (currentPage === 'vault') {

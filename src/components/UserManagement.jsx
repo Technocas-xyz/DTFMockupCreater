@@ -9,6 +9,7 @@ const ALL_PAGES = [
   { id: 'prbatch', label: 'Print Ready Batch' },
   { id: 'mockupv2', label: 'Mockup Preview' },
   { id: 'garments', label: 'Garment Manager' },
+  { id: 'sizegen', label: 'Size Generator' },
   { id: 'gangsheet', label: 'Gang Sheet' },
   { id: 'gscalc', label: 'GS Price Calculator' },
   { id: 'gsoptimize', label: 'GS Optimizer' },
