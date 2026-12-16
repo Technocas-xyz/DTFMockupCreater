@@ -1,30 +1,19 @@
-// Size variance model for garment records.
+// Size variance for the Size Generator page.
 //
-// A garment record stores two measurements per size in `bodyMapping`:
-//   shirtHeightInches  the LENGTH of the garment, and
-//   shirtWidthInches   the WIDTH of the garment photo (sleeve tip to sleeve tip),
-// which is what the Garment Manager lists as "Size specs".
+// A garment laid flat has two measurements: LENGTH (collar to hem) and WIDTH
+// (sleeve tip to sleeve tip), the same two numbers the Garment Manager lists as
+// "Size specs". Neighbouring sizes differ by a steady amount, so given ONE size
+// the others follow from a pattern. The pattern is learned here from measured
+// reference sizes, against the standard size chart (src/constants/tshirtSizes.js):
 //
-// Steps between neighbouring sizes are not even, because each photo was
-// measured by hand: the Gildan adult widths step by 2.76", 3.67", 3.52",
-// 3.65", 3.39". Against the standard size chart (src/constants/tshirtSizes.js)
-// the ratio is steady, so a family of sizes is described by two numbers:
+//   dimension(size) = dimension(base) + slope x (chart(size) - chart(base))
 //
-//   length = a × chart body length        (a = 1.00 for the Gildan adult tee)
-//   width  = k × chart body width         (k ≈ 1.73: the sleeves add the rest)
-//
-// `a` and `k` are the medians over the sizes the library already has, so one
-// badly measured photo cannot skew every size generated from it.
+// The measured steps are uneven (the Gildan tee's width steps by 2.76", 3.67",
+// 3.52", 3.65", 3.39") because each photo was measured by hand, so the slope is
+// a least-squares fit across all of them rather than any single step.
 import { TSHIRT_SIZES, SIZE_ORDER } from '../constants/tshirtSizes.js';
 
 export const round2 = (n) => Math.round(n * 100) / 100;
-
-export function median(values) {
-  const v = values.filter((x) => Number.isFinite(x)).sort((x, y) => x - y);
-  if (!v.length) return NaN;
-  const mid = Math.floor(v.length / 2);
-  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
-}
 
 export const CHART_SIZES = SIZE_ORDER.filter((s) => TSHIRT_SIZES[s]);
 
@@ -40,212 +29,178 @@ export function chartOf(size) {
   return c ? { length: c.bodyLength, width: c.bodyWidth } : null;
 }
 
-/** A garment record as { id, size, length, width }. */
-export function measurementsOf(g) {
+/** Least-squares line through (xs, ys). */
+export function fitLine(xs, ys) {
+  const n = xs.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  const sxx = xs.reduce((s, x) => s + (x - mx) ** 2, 0);
+  const slope = sxx ? xs.reduce((s, x, i) => s + (x - mx) * (ys[i] - my), 0) / sxx : 0;
+  return { slope, intercept: my - slope * mx };
+}
+
+// ── Reference measurements the patterns are learned from (inches, laid flat) ──
+// T-Shirt: Gildan adult tee, from the Garment Manager size specs.
+// Hoodie:  L to 5XL from the Garment Manager. Its XS, S and M entries are left
+//          out on purpose: they do not follow the steps of the sizes around them.
+export const REFERENCE = {
+  tshirt: {
+    label: 'T-Shirt',
+    source: 'Gildan adult tee, L to 5XL',
+    rows: [['L', 30, 38.31], ['XL', 31, 41.07], ['2XL', 32, 44.74], ['3XL', 33, 48.26], ['4XL', 34, 51.91], ['5XL', 35, 55.3]],
+  },
+  hoodie: {
+    label: 'Hoodie',
+    source: 'Hoodie, L to 5XL',
+    rows: [['L', 33.04, 44.69], ['XL', 34.18, 48.41], ['2XL', 35.32, 52.13], ['3XL', 36.46, 55.86], ['4XL', 37.6, 59.58], ['5XL', 38.75, 63.3]],
+  },
+};
+
+function learn(key, ref) {
+  const lengthFit = fitLine(ref.rows.map((r) => chartOf(r[0]).length), ref.rows.map((r) => r[1]));
+  const widthFit = fitLine(ref.rows.map((r) => chartOf(r[0]).width), ref.rows.map((r) => r[2]));
+  const steps = ref.rows.slice(1).map((r, i) => r[2] - ref.rows[i][2]);
   return {
-    id: g.id,
-    size: g.size,
-    length: Number(g.bodyMapping?.shirtHeightInches) || 0,
-    width: Number(g.bodyMapping?.shirtWidthInches) || 0,
+    key,
+    label: ref.label,
+    source: ref.source,
+    lengthSlope: lengthFit.slope,
+    lengthIntercept: lengthFit.intercept,
+    widthSlope: widthFit.slope,
+    widthIntercept: widthFit.intercept,
+    refSizes: ref.rows.map((r) => r[0]),
+    measuredWidthSteps: { min: round2(Math.min(...steps)), max: round2(Math.max(...steps)) },
   };
 }
 
-/** Fit the family: { a, k, n } or null when no member can be placed on the chart. */
-export function fitFamily(members) {
-  const usable = members.filter((m) => chartOf(m.size) && m.length > 0 && m.width > 0);
-  if (!usable.length) return null;
+export const PATTERNS = Object.fromEntries(Object.entries(REFERENCE).map(([k, v]) => [k, learn(k, v)]));
+
+/** Pattern with the steps typed in by the user ("per size" = one standard size step). */
+export function customPattern(lengthPerSize, widthPerSize) {
   return {
-    a: median(usable.map((m) => m.length / chartOf(m.size).length)),
-    k: median(usable.map((m) => m.width / chartOf(m.size).width)),
-    n: usable.length,
+    ...PATTERNS.tshirt,
+    key: 'custom',
+    label: 'Custom',
+    source: 'your own steps',
+    lengthSlope: Number(lengthPerSize) || 0,          // the chart's length step is 1" per size
+    widthSlope: (Number(widthPerSize) || 0) / 2,      // the chart's body width step is 2" per size
+    reference: PATTERNS.tshirt,
+    measuredWidthSteps: null,
   };
 }
 
-export function predictSize(size, model) {
+/** What one size step adds, in inches. */
+export function perSize(pattern) {
+  return { length: round2(pattern.lengthSlope), width: round2(pattern.widthSlope * 2) };
+}
+
+/** The pattern's own length and width for a size (used to suggest the base). */
+export function absoluteSize(pattern, size) {
+  const p = pattern.reference || pattern;
   const c = chartOf(size);
-  if (!c || !model) return null;
-  return { length: round2(model.a * c.length), width: round2(model.k * c.width) };
+  if (!c) return null;
+  return {
+    length: round2(p.lengthIntercept + p.lengthSlope * c.length),
+    width: round2(p.widthIntercept + p.widthSlope * c.width),
+  };
 }
 
 /**
- * One row per size the family has, in chart order: the measurements, the step
- * from the previous size, the ratio to the chart and how far it sits from the
- * fitted model. `flag` marks a size whose width or length is off the model by
- * more than `tolerance` inches, which is how an uneven photo shows up.
+ * Suggested length and width for the uploaded garment. The length comes from
+ * the pattern; the width from the image's own proportions (after trimming, the
+ * canvas IS the garment, so width / length is its true shape).
  */
-export function varianceRows(members, model, tolerance = 0.3) {
-  const rows = members
-    .filter((m) => chartOf(m.size))
-    .sort((x, y) => CHART_SIZES.indexOf(x.size) - CHART_SIZES.indexOf(y.size));
-  return rows.map((m, i) => {
-    const chart = chartOf(m.size);
-    const fit = predictSize(m.size, model);
-    const prev = i > 0 ? rows[i - 1] : null;
-    const gap = prev ? CHART_SIZES.indexOf(m.size) - CHART_SIZES.indexOf(prev.size) : 0;
-    const widthError = fit ? round2(m.width - fit.width) : null;
-    const lengthError = fit ? round2(m.length - fit.length) : null;
-    return {
-      ...m,
-      chartLength: chart.length,
-      chartWidth: chart.width,
-      lengthRatio: round2(m.length / chart.length),
-      widthRatio: round2(m.width / chart.width),
-      modelLength: fit?.length ?? null,
-      modelWidth: fit?.width ?? null,
-      lengthError,
-      widthError,
-      dLength: prev ? round2(m.length - prev.length) : null,
-      dWidth: prev ? round2(m.width - prev.width) : null,
-      gap,
-      flag: Boolean(fit) && (Math.abs(widthError) > tolerance || Math.abs(lengthError) > tolerance),
-    };
+export function suggestBase(pattern, size, aspect) {
+  const abs = absoluteSize(pattern, size);
+  if (!abs) return null;
+  const usable = Number.isFinite(aspect) && aspect > 0.5 && aspect < 2.5;
+  return { length: abs.length, width: usable ? round2(abs.length * aspect) : abs.width, fromImage: usable };
+}
+
+/**
+ * Length and width of every chart size, anchored on the base. `note` says how
+ * far to trust each one.
+ */
+export function planSizes({ pattern, baseSize, baseLength, baseWidth }) {
+  const bc = chartOf(baseSize);
+  if (!bc || !(baseLength > 0) || !(baseWidth > 0)) return [];
+  const refSizes = (pattern.reference || pattern).refSizes;
+  const refWidths = refSizes.map((s) => chartOf(s).width);
+  const lo = Math.min(...refWidths);
+  const hi = Math.max(...refWidths);
+  const rows = CHART_SIZES.map((size) => {
+    const c = chartOf(size);
+    const length = round2(Math.max(1, baseLength + pattern.lengthSlope * (c.length - bc.length)));
+    const width = round2(Math.max(1, baseWidth + pattern.widthSlope * (c.width - bc.width)));
+    const note = size === baseSize ? 'original'
+      : groupOf(size) !== groupOf(baseSize) ? 'different cut'
+        : c.width >= lo && c.width <= hi ? 'within reference' : 'extrapolated';
+    return { size, group: groupOf(size), length, width, rW: width / baseWidth, rL: length / baseLength, note };
+  });
+  const by = Object.fromEntries(rows.map((r) => [r.size, r]));
+  return rows.map((r) => {
+    const group = SIZE_GROUPS.find((g) => g.id === r.group);
+    const prev = group && group.sizes.indexOf(r.size) > 0 ? by[group.sizes[group.sizes.indexOf(r.size) - 1]] : null;
+    return { ...r, dLength: prev ? round2(r.length - prev.length) : null, dWidth: prev ? round2(r.width - prev.width) : null };
   });
 }
 
-/** Least-squares slope of width (and length) per chart step, for the summary line. */
-export function stepSummary(rows) {
-  const pts = rows.filter((r) => r.width > 0).map((r) => ({ x: CHART_SIZES.indexOf(r.size), w: r.width, l: r.length }));
-  if (pts.length < 2) return null;
-  const mx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
-  const slope = (key) => {
-    const my = pts.reduce((s, p) => s + p[key], 0) / pts.length;
-    const sxx = pts.reduce((s, p) => s + (p.x - mx) ** 2, 0);
-    return sxx ? pts.reduce((s, p) => s + (p.x - mx) * (p[key] - my), 0) / sxx : NaN;
-  };
-  const steps = rows.filter((r) => r.dWidth !== null && r.gap === 1);
-  return {
-    widthPerSize: round2(slope('w')),
-    lengthPerSize: round2(slope('l')),
-    widthStepMin: steps.length ? Math.min(...steps.map((r) => r.dWidth)) : null,
-    widthStepMax: steps.length ? Math.max(...steps.map((r) => r.dWidth)) : null,
-  };
-}
-
-function levenshtein(a, b) {
-  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
-  for (let j = 1; j <= b.length; j += 1) d[0][j] = j;
-  for (let i = 1; i <= a.length; i += 1) {
-    for (let j = 1; j <= b.length; j += 1) {
-      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-    }
-  }
-  return d[a.length][b.length];
-}
-
-const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-
-/** Same maker, allowing for a typo ("Gilden" / "Gildan"); two blanks match. */
-export function sameBrand(a, b) {
-  const x = norm(a), y = norm(b);
-  if (!x && !y) return true;
-  if (!x || !y) return false;
-  return x === y || levenshtein(x, y) <= 2;
-}
-
-/** The garments that belong with `base`: same product and view, same maker. */
-export function suggestFamily(base, library) {
-  return library.filter((g) => (
-    g.id === base.id || (
-      (g.type || '') === (base.type || '')
-      && (g.side || 'front') === (base.side || 'front')
-      && String(g.colorHex || '').toLowerCase() === String(base.colorHex || '').toLowerCase()
-      && (g.gender || '') === (base.gender || '')
-      && sameBrand(g.brand, base.brand)
-    )
-  ));
-}
-
-/** The most common non-empty value (first one wins a tie), or null. */
-export function majority(values) {
-  const counts = new Map();
-  for (const v of values) {
-    const k = String(v ?? '').trim();
-    if (k) counts.set(k, (counts.get(k) || 0) + 1);
-  }
-  let best = null;
-  let n = 0;
-  for (const [k, c] of counts) if (c > n) { best = k; n = c; }
-  return best;
-}
-
-/** One record per size (the newest), so an old duplicate never skews the fit. */
-export function newestPerSize(garments, savedAt) {
-  const best = new Map();
-  for (const g of garments) {
-    const cur = best.get(g.size);
-    if (!cur || savedAt(g) >= savedAt(cur)) best.set(g.size, g);
-  }
-  return [...best.values()];
-}
-
 /**
- * Everything needed to generate `targets` from `base`.
- * Image factors are relative to the base's own modelled size, so the base image
- * keeps its own proportions whatever its saved length says.
+ * Output pixel size. 'keep' holds the uploaded image's pixels per inch (so a
+ * bigger size is a bigger image); 'fit' gives every size the same longest side.
+ * Either way no side goes over `maxLong`.
  */
-export function planTargets(base, model, targets, existingSizes = new Set()) {
-  const bm = base.bodyMapping || {};
-  const baseFit = predictSize(base.size, model);
-  if (!baseFit) return [];
-  const known = CHART_SIZES.filter((s) => existingSizes.has(s)).map((s) => chartOf(s).width);
-  const lo = known.length ? Math.min(...known) : chartOf(base.size).width;
-  const hi = known.length ? Math.max(...known) : chartOf(base.size).width;
-  // The photo shows a shirt of the base's MEASURED size, so every ratio is taken
-  // against that, not against the pattern's value for the base size (the two
-  // differ by up to 0.4" when the photo was measured unevenly).
-  const baseW = Number(bm.shirtWidthInches) > 0 ? Number(bm.shirtWidthInches) : baseFit.width;
-  const baseL = Number(bm.shirtHeightInches) > 0 ? Number(bm.shirtHeightInches) : baseFit.length;
-  return targets.map((size) => {
-    const fit = predictSize(size, model);
-    if (!fit) return null;
-    const rW = fit.width / baseW;
-    const rL = fit.length / baseL;
-    const cw = chartOf(size).width;
-    // Youth and toddler shirts are cut differently from adult ones, so a size
-    // taken across that line is only an approximation of the real garment.
-    const confidence = groupOf(size) !== groupOf(base.size) ? 'different cut'
-      : cw >= lo && cw <= hi ? 'measured range'
-        : cw >= lo * 0.7 && cw <= hi * 1.4 ? 'extrapolated' : 'far from base';
-    return {
-      size,
-      length: fit.length,
-      width: fit.width,
-      rW,
-      rL,
-      confidence,
-      exists: existingSizes.has(size),
-      bodyMapping: {
-        ...bm,
-        shirtWidthInches: fit.width,
-        shirtHeightInches: fit.length,
-        ...(bm.widthInches ? { widthInches: round2(bm.widthInches * rW) } : {}),
-        ...(bm.heightInches ? { heightInches: round2(bm.heightInches * rL) } : {}),
-        ...(bm.topOffsetInches !== undefined && bm.topOffsetInches !== null ? { topOffsetInches: round2(bm.topOffsetInches * rL) } : {}),
-      },
-    };
-  }).filter(Boolean);
-}
-
-/**
- * Output pixel size: the base's pixels per inch, kept between 400 and 1400 px
- * on the long side so tiny sizes stay sharp and big ones stay light.
- */
-export function outputPixels(baseW, baseH, rW, rL, { minLong = 400, maxLong = 1400 } = {}) {
-  let w = baseW * rW;
-  let h = baseH * rL;
+export function outputSize(baseW, baseH, rW, rL, { mode = 'keep', longSide = 2000, maxLong = 6000 } = {}) {
+  const w = baseW * rW;
+  const h = baseH * rL;
   const long = Math.max(w, h);
-  let s = 1;
-  if (long < minLong) s = minLong / long;
-  if (long * s > maxLong) s = maxLong / long;
-  return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
+  let s = mode === 'fit' ? longSide / long : 1;
+  const capped = long * s > maxLong;
+  if (capped) s = maxLong / long;
+  return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)), capped };
 }
 
-/** True when the image's own proportions disagree with its saved size by > `tol`. */
-export function aspectMismatch(imgW, imgH, savedW, savedL, tol = 0.04) {
-  if (!(imgW > 0 && imgH > 0 && savedW > 0 && savedL > 0)) return false;
-  return Math.abs((imgW / imgH) / (savedW / savedL) - 1) > tol;
+// ── Trim ─────────────────────────────────────────────────────────────────────
+/**
+ * Bounding box of the garment inside RGBA pixel data, so the canvas can be cut
+ * down to it. A transparent background is trimmed by alpha; an opaque image
+ * (a JPEG, say) by its corner colour, the way Photoshop's Trim does.
+ */
+export function trimBounds(data, width, height, { alphaMin = 10, colorTol = 36 } = {}) {
+  let alphaUsed = false;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] < 250) { alphaUsed = true; break; }
+  }
+  let isContent;
+  const mode = alphaUsed ? 'alpha' : 'color';
+  if (alphaUsed) {
+    isContent = (i) => data[i + 3] >= alphaMin;
+  } else {
+    const r = data[0], g = data[1], b = data[2];
+    isContent = (i) => Math.abs(data[i] - r) + Math.abs(data[i + 1] - g) + Math.abs(data[i + 2] - b) > colorTol;
+  }
+  const rowHas = (y) => {
+    const base = y * width * 4;
+    for (let x = 0; x < width; x += 1) if (isContent(base + x * 4)) return true;
+    return false;
+  };
+  let top = 0;
+  while (top < height && !rowHas(top)) top += 1;
+  if (top === height) return { x: 0, y: 0, w: width, h: height, mode: 'none' };
+  let bottom = height - 1;
+  while (bottom > top && !rowHas(bottom)) bottom -= 1;
+  const colHas = (x) => {
+    for (let y = top; y <= bottom; y += 1) if (isContent((y * width + x) * 4)) return true;
+    return false;
+  };
+  let left = 0;
+  while (left < width - 1 && !colHas(left)) left += 1;
+  let right = width - 1;
+  while (right > left && !colHas(right)) right -= 1;
+  return { x: left, y: top, w: right - left + 1, h: bottom - top + 1, mode };
 }
 
+// ── Names ────────────────────────────────────────────────────────────────────
 const SIZE_WORDS = {
   XS: ['XS', 'Extra Small'], S: ['Small', 'S'], M: ['Medium', 'M'], L: ['Large', 'L'],
   XL: ['XL', 'Extra Large'], '2XL': ['2XL', '2X', 'XXL'], '3XL': ['3XL', '3X', 'XXXL'],
@@ -257,14 +212,44 @@ const NAME_FOR = {
   XS: 'XS', S: 'Small', M: 'Medium', L: 'Large', XL: 'XL', '2XL': '2X', '3XL': '3X', '4XL': '4X', '5XL': '5X',
   YS: 'YS', YM: 'YM', YL: 'YL', YXL: 'YXL', '2T': '2T', '3T': '3T', '4T': '4T', '5T': '5T',
 };
+const wordRe = (w) => new RegExp(`(^|[^A-Za-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'i');
 
-/** "Large Tshirt" + L→XL = "XL Tshirt"; with no size word in the name, the size is appended. */
-export function nameForSize(description, fromSize, toSize) {
-  const text = String(description || '').trim() || 'Garment';
+/** `text` with the size word of `fromSize` swapped for `toSize`'s, or null when it has none. */
+function replaceSizeWord(text, fromSize, toSize, label) {
   const words = [...(SIZE_WORDS[fromSize] || [])].sort((a, b) => b.length - a.length);
   for (const w of words) {
-    const re = new RegExp(`(^|[^A-Za-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'i');
-    if (re.test(text)) return text.replace(re, `$1${NAME_FOR[toSize] || toSize}`);
+    const re = wordRe(w);
+    if (re.test(text)) return text.replace(re, `$1${label(toSize)}`);
   }
-  return `${text} ${NAME_FOR[toSize] || toSize}`;
+  return null;
+}
+
+/** "Large Tshirt" + L to XL = "XL Tshirt"; with no size word in the name, the size is appended. */
+export function nameForSize(description, fromSize, toSize) {
+  const text = String(description || '').trim() || 'Garment';
+  const label = (s) => NAME_FOR[s] || s;
+  return replaceSizeWord(text, fromSize, toSize, label) ?? `${text} ${label(toSize)}`;
+}
+
+/** A file name for `size`: the size word in the stem swapped, or "-<size>" added. */
+export function fileNameForSize(stem, fromSize, toSize) {
+  const base = String(stem || '').trim() || 'garment';
+  const swapped = replaceSizeWord(base, fromSize, toSize, (s) => NAME_FOR[s] || s);
+  return `${(swapped ?? `${base}-${toSize}`).replace(/\s+/g, '-')}.png`;
+}
+
+export const stemOf = (filename) => String(filename || '').replace(/\.[A-Za-z0-9]{1,5}$/, '');
+
+/** Garment type and size guessed from a file name such as "White-Hoodie-Front-Medium.png". */
+export function detectGarment(filename) {
+  const name = stemOf(filename);
+  const type = /hood|sweat|pullover/i.test(name) ? 'hoodie' : /t-?shirt|tee\b|shirt/i.test(name) ? 'tshirt' : null;
+  let size = null;
+  let best = 0;
+  for (const [s, words] of Object.entries(SIZE_WORDS)) {
+    for (const w of words) {
+      if (wordRe(w).test(name) && w.length > best) { size = s; best = w.length; }
+    }
+  }
+  return { type, size };
 }

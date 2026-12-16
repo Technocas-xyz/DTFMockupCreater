@@ -1,41 +1,45 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './SizeGenerator.css';
-import { detectApiBase } from '../utils/apiConfig';
-import { garmentSavedAt } from '../utils/garmentPick';
 import {
-  CHART_SIZES, SIZE_GROUPS, aspectMismatch, fitFamily, groupOf, majority, measurementsOf, nameForSize, newestPerSize,
-  outputPixels, planTargets, round2, stepSummary, suggestFamily, varianceRows,
+  PATTERNS, SIZE_GROUPS, customPattern, detectGarment, fileNameForSize, outputSize, perSize,
+  planSizes, round2, stemOf, suggestBase, trimBounds,
 } from '../utils/sizeVariance';
+import { zipParts } from '../utils/zip';
 
-// ── Garment Size Generator ──────────────────────────────────────────────────
-// Takes one garment from the Garment Manager library and creates the other
-// sizes of it: the photo is stretched to each size's own length and width, and
-// each result is saved to the library as an ordinary garment, so Mockup Preview
-// and the multi-size previews pick it up with no extra step.
+// ── Size Generator ──────────────────────────────────────────────────────────
+// One garment image in, the other sizes out. Everything happens in the browser:
+// nothing is uploaded and nothing is saved to the Garment Manager.
 //
-// The length and width of every size come from the pattern the library's own
-// sizes follow (see utils/sizeVariance.js), not from a straight copy of the base.
+//  1. The image is trimmed to the garment, so its canvas IS the garment and
+//     width ÷ length is its true shape.
+//  2. The length and width of every size are suggested from the size pattern
+//     (utils/sizeVariance.js), anchored on the uploaded garment.
+//  3. The sizes you tick are drawn at their own length and width, each trimmed
+//     to the garment, and offered as PNGs (one by one, or all in a ZIP).
 
-const MAX_GARMENTS = 500;
+const MAX_SOURCE_MP = 100;
+const PROXY_LONG = 480;
+const THUMB_LONG = 150;
+
 const fmt = (n, d = 2) => (n === null || n === undefined || Number.isNaN(n) ? '—' : Number(n).toFixed(d));
 const signed = (n) => (n === null || n === undefined ? '—' : `${n > 0 ? '+' : ''}${fmt(n)}`);
-const label = (g) => `${g.description || g.name || 'Untitled'} · ${g.size || '?'}${g.brand ? ` · ${g.brand}` : ''}${g.side ? ` · ${g.side}` : ''}`;
+const kb = (bytes) => (bytes > 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+const dimsOf = (s) => ({ w: s.naturalWidth || s.width, h: s.naturalHeight || s.height });
 
 function loadImage(url) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('The garment image could not be loaded'));
+    img.onerror = () => reject(new Error('That file could not be read as an image'));
     img.src = url;
   });
 }
 
-// Resize to exactly w × h. Large reductions go down in halves so fine detail
-// (seams, the collar) is averaged instead of skipped.
-function renderResized(img, w, h) {
-  let source = img;
-  let sw = img.naturalWidth;
-  let sh = img.naturalHeight;
+// Resize to exactly w × h. Big reductions go down in halves, so seams and
+// stitching are averaged rather than skipped.
+function renderResized(src, w, h) {
+  let source = src;
+  let { w: sw, h: sh } = dimsOf(src);
   while (sw >= w * 2 || sh >= h * 2) {
     const nw = sw >= w * 2 ? Math.ceil(sw / 2) : sw;
     const nh = sh >= h * 2 ? Math.ceil(sh / 2) : sh;
@@ -54,281 +58,299 @@ function renderResized(img, w, h) {
   return canvas;
 }
 
-function SizeGenerator({ onOpenGarmentManager }) {
-  const [library, setLibrary] = useState([]);
-  const [apiBase, setApiBase] = useState('');
-  const [loading, setLoading] = useState(true);
+const toBlob = (canvas) => new Promise((resolve, reject) => {
+  canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('The browser could not create the image'))), 'image/png');
+});
+
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// Read the file, cut it down to the garment, and keep a small copy for previews.
+async function readGarment(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(url);
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (w * h > MAX_SOURCE_MP * 1e6) throw new Error(`The image is ${(w * h / 1e6).toFixed(0)} MP; up to ${MAX_SOURCE_MP} MP is supported.`);
+    const full = document.createElement('canvas');
+    full.width = w; full.height = h;
+    const fctx = full.getContext('2d', { willReadFrequently: true });
+    fctx.drawImage(img, 0, 0);
+    const trim = trimBounds(fctx.getImageData(0, 0, w, h).data, w, h);
+    const canvas = document.createElement('canvas');
+    canvas.width = trim.w; canvas.height = trim.h;
+    canvas.getContext('2d').drawImage(full, trim.x, trim.y, trim.w, trim.h, 0, 0, trim.w, trim.h);
+    const k = Math.min(1, PROXY_LONG / Math.max(trim.w, trim.h));
+    const proxy = k < 1 ? renderResized(canvas, Math.max(1, Math.round(trim.w * k)), Math.max(1, Math.round(trim.h * k))) : canvas;
+    return {
+      canvas, proxy, original: { w, h }, trim,
+      removed: { left: trim.x, top: trim.y, right: w - trim.x - trim.w, bottom: h - trim.y - trim.h },
+      preview: proxy.toDataURL('image/png'),
+    };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+function SizeGenerator() {
+  const [file, setFile] = useState(null);
+  const [source, setSource] = useState(null);
   const [error, setError] = useState('');
-  const [baseId, setBaseId] = useState('');
-  const [memberIds, setMemberIds] = useState(new Set());
+  const [loading, setLoading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [type, setType] = useState('tshirt');
+  const [baseSize, setBaseSize] = useState('L');
+  const [detected, setDetected] = useState({ type: null, size: null });
+  const [baseLength, setBaseLength] = useState('');
+  const [baseWidth, setBaseWidth] = useState('');
+  const [manual, setManual] = useState(false);
+  const [customLen, setCustomLen] = useState('1');
+  const [customWid, setCustomWid] = useState('3.5');
+  const [mode, setMode] = useState('keep');
+  const [longSide, setLongSide] = useState('2000');
   const [selected, setSelected] = useState(new Set());
-  const [baseImg, setBaseImg] = useState(null);
   const [thumbs, setThumbs] = useState({});
-  const [progress, setProgress] = useState(null);       // { done, total, size }
   const [results, setResults] = useState([]);
+  const [progress, setProgress] = useState(null);
+  const [zipping, setZipping] = useState(false);
+  const inputRef = useRef(null);
+  const resultsRef = useRef([]);
 
-  // ── library ──
-  const loadLibrary = useCallback(async () => {
-    setLoading(true);
-    try {
-      const base = await detectApiBase();
-      setApiBase(base);
-      const res = await fetch(`${base}/garments.php`, { cache: 'no-store' });
-      if (!res.ok) throw new Error(`The garment library could not be read (HTTP ${res.status})`);
-      const data = await res.json();
-      if (!Array.isArray(data)) throw new Error('The garment library returned unexpected data');
-      const withUrls = data
-        .map((g) => ({ ...g, dataUrl: g.dataUrl || (g.imageFile ? `${base}/serve-image.php?file=${g.imageFile}` : null) }))
-        .filter((g) => g.dataUrl);
-      setLibrary(withUrls);
-      setError('');
-      return withUrls;
-    } catch (e) { setError(e.message); return []; } finally { setLoading(false); }
-  }, []);
-
-  useEffect(() => { loadLibrary(); }, [loadLibrary]);
-
-  const base = useMemo(() => library.find((g) => g.id === baseId) || null, [library, baseId]);
-
-  // The garments this base is compared with: same product, view, colour, gender and maker.
-  const candidates = useMemo(() => (base
-    ? library.filter((g) => (g.type || '') === (base.type || '') && (g.side || 'front') === (base.side || 'front'))
-    : []), [library, base]);
-
-  useEffect(() => {
-    if (!base) { setMemberIds(new Set()); return; }
-    setMemberIds(new Set(suggestFamily(base, library).map((g) => g.id)));
-  }, [base, library]);
-
-  // One record per size, the newest, so an old duplicate cannot skew the pattern.
-  const members = useMemo(() => {
-    if (!base) return [];
-    const picked = candidates.filter((g) => g.id === base.id || memberIds.has(g.id));
-    return newestPerSize(picked, garmentSavedAt);
-  }, [base, candidates, memberIds]);
-
-  // Sizes made by this page lie on the pattern by construction; the pattern is
-  // read from the measured ones, so generating never reinforces itself.
-  const measured = useMemo(() => {
-    const real = members.filter((g) => !g.generated);
-    return (real.length ? real : members).map(measurementsOf);
-  }, [members]);
-  const model = useMemo(() => fitFamily(measured), [measured]);
-  const rows = useMemo(() => (model ? varianceRows(measured, model) : []), [measured, model]);
-  const summary = useMemo(() => stepSummary(rows), [rows]);
-  const existingSizes = useMemo(() => new Set(members.map((g) => g.size)), [members]);
-  const plan = useMemo(() => (base && model ? planTargets(base, model, CHART_SIZES, existingSizes) : []), [base, model, existingSizes]);
-  const planBySize = useMemo(() => Object.fromEntries(plan.map((p) => [p.size, p])), [plan]);
-
-  // A new base: tick the missing sizes of its own group.
-  useEffect(() => {
-    if (!base) { setSelected(new Set()); return; }
-    const g = groupOf(base.size);
-    setSelected(new Set(CHART_SIZES.filter((s) => groupOf(s) === g && !existingSizes.has(s))));
+  // ── the image ──
+  const clearResults = useCallback(() => {
+    resultsRef.current.forEach((r) => URL.revokeObjectURL(r.url));
+    resultsRef.current = [];
     setResults([]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [baseId]);
+  }, []);
+  useEffect(() => clearResults, [clearResults]);
 
-  // A size the family has cannot stay ticked once its record is added to it.
-  useEffect(() => {
-    setSelected((prev) => new Set([...prev].filter((s) => !existingSizes.has(s))));
-  }, [existingSizes]);
+  const openFile = useCallback(async (f) => {
+    if (!f) return;
+    if (!/^image\/(png|jpe?g|webp)$/i.test(f.type)) { setError('Use a PNG, JPEG or WebP image (a PNG with a transparent background works best).'); return; }
+    setLoading(true); setError('');
+    try {
+      const src = await readGarment(f);
+      const guess = detectGarment(f.name);
+      clearResults();
+      setFile(f); setSource(src); setDetected(guess);
+      if (guess.type) setType(guess.type);
+      if (guess.size) setBaseSize(guess.size);
+      setManual(false); setSelected(new Set());
+    } catch (e) { setError(e.message); } finally { setLoading(false); }
+  }, [clearResults]);
 
   useEffect(() => {
-    let active = true;
-    setBaseImg(null); setThumbs({});
-    if (base?.dataUrl) loadImage(base.dataUrl).then((img) => { if (active) setBaseImg(img); }).catch((e) => { if (active) setError(e.message); });
-    return () => { active = false; };
-  }, [base?.dataUrl]);
+    const onPaste = (e) => {
+      const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
+      if (item) { const f = item.getAsFile(); if (f) openFile(new File([f], f.name && f.name !== 'image.png' ? f.name : 'pasted-garment.png', { type: f.type })); }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [openFile]);
 
-  // Small previews of every size, drawn the same way the saved images will be.
+  // ── the size pattern and the suggestions ──
+  const pattern = useMemo(() => (type === 'custom' ? customPattern(customLen, customWid) : PATTERNS[type]), [type, customLen, customWid]);
+  const steps = useMemo(() => perSize(pattern), [pattern]);
+  const aspect = source ? source.canvas.width / source.canvas.height : NaN;
+  const suggestion = useMemo(() => (source ? suggestBase(pattern, baseSize, aspect) : null), [source, pattern, baseSize, aspect]);
+
+  // A new image, type or base size starts from the suggestion again.
+  useEffect(() => { setManual(false); }, [source, type, baseSize]);
   useEffect(() => {
-    if (!baseImg || !plan.length) return;
+    if (!manual && suggestion) { setBaseLength(String(suggestion.length)); setBaseWidth(String(suggestion.width)); }
+  }, [manual, suggestion]);
+
+  const plan = useMemo(() => planSizes({
+    pattern, baseSize, baseLength: Number(baseLength), baseWidth: Number(baseWidth),
+  }), [pattern, baseSize, baseLength, baseWidth]);
+  const planBySize = useMemo(() => Object.fromEntries(plan.map((p) => [p.size, p])), [plan]);
+  const maxWidthIn = useMemo(() => Math.max(1, ...plan.map((p) => p.width)), [plan]);
+
+  const res = useMemo(() => ({ mode, longSide: Math.max(100, Number(longSide) || 2000) }), [mode, longSide]);
+  const pixels = useMemo(() => {
+    if (!source) return {};
+    const { w, h } = dimsOf(source.canvas);
+    return Object.fromEntries(plan.map((p) => [p.size, outputSize(w, h, p.rW, p.rL, res)]));
+  }, [source, plan, res]);
+
+  // Previews at one common scale, so a bigger size really looks bigger.
+  useEffect(() => {
+    if (!source || !plan.length) { setThumbs({}); return; }
+    const { w: pw, h: ph } = dimsOf(source.proxy);
     const out = {};
     for (const p of plan) {
-      const px = outputPixels(baseImg.naturalWidth, baseImg.naturalHeight, p.rW, p.rL);
-      const k = 120 / Math.max(px.w, px.h);
-      out[p.size] = renderResized(baseImg, Math.max(1, Math.round(px.w * k)), Math.max(1, Math.round(px.h * k))).toDataURL('image/png');
+      let w = pw * p.rW; let h = ph * p.rL;
+      const k = Math.min(1, THUMB_LONG / Math.max(w, h));
+      w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
+      out[p.size] = renderResized(source.proxy, w, h).toDataURL('image/png');
     }
     setThumbs(out);
-  }, [baseImg, plan]);
+  }, [source, plan]);
 
-  // Sizes are drawn at one common scale in the table, so the differences show.
-  const maxWidthIn = useMemo(() => Math.max(1, ...plan.map((p) => p.width)), [plan]);
-  // Generated sizes take the brand most of the family carries (one stray
-  // spelling on the base, such as "Gilden", must not spread).
-  const familyBrand = useMemo(() => majority(members.map((g) => g.brand)) ?? base?.brand ?? '', [members, base]);
-
-  const bm = base?.bodyMapping || {};
-  const mismatch = baseImg && aspectMismatch(baseImg.naturalWidth, baseImg.naturalHeight, bm.shirtWidthInches, bm.shirtHeightInches);
-  const toMake = CHART_SIZES.filter((s) => selected.has(s) && planBySize[s] && !existingSizes.has(s));
-  const overLimit = library.length + toMake.length > MAX_GARMENTS;
+  // ── choosing sizes ──
+  const toggle = (s) => setSelected((prev) => { const n = new Set(prev); if (n.has(s)) n.delete(s); else n.add(s); return n; });
+  const setGroup = (group, on) => setSelected((prev) => {
+    const n = new Set(prev);
+    for (const s of group.sizes) { if (on) n.add(s); else n.delete(s); }
+    return n;
+  });
+  const chosen = plan.filter((p) => selected.has(p.size));
   const busy = Boolean(progress);
 
-  const toggleMember = (id) => setMemberIds((prev) => {
-    const next = new Set(prev);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  });
-  const toggleSize = (s) => setSelected((prev) => {
-    const next = new Set(prev);
-    if (next.has(s)) next.delete(s); else next.add(s);
-    return next;
-  });
-  const setGroup = (group, on) => setSelected((prev) => {
-    const next = new Set(prev);
-    for (const s of group.sizes) {
-      if (existingSizes.has(s)) continue;
-      if (on) next.add(s); else next.delete(s);
-    }
-    return next;
-  });
-
-  // ── generate and save ──
+  // ── generating ──
   const generate = async () => {
-    if (!base || !baseImg || !toMake.length || busy || overLimit) return;
-    setResults([]); setError('');
-    const done = [];
-    for (let i = 0; i < toMake.length; i += 1) {
-      const size = toMake[i];
-      const p = planBySize[size];
-      setProgress({ done: i, total: toMake.length, size });
-      try {
-        const px = outputPixels(baseImg.naturalWidth, baseImg.naturalHeight, p.rW, p.rL);
-        const dataUrl = renderResized(baseImg, px.w, px.h).toDataURL('image/png');
-        const name = nameForSize(base.description || base.name, base.size, size);
-        const body = {
-          name, description: name,
-          gender: base.gender, brand: familyBrand, styleNo: base.styleNo, type: base.type,
-          size, side: base.side, color: base.color, colorHex: base.colorHex, autoTrim: base.autoTrim,
-          dataUrl, width: px.w, height: px.h,
-          fileName: `${name.replace(/[^\w.-]+/g, '-')}.png`,
-          bodyMapping: p.bodyMapping,
-          generated: true, generatedFrom: base.id, generatedAt: new Date().toISOString(),
-        };
-        const res = await fetch(`${apiBase}/garments.php`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        const saved = await res.json().catch(() => ({}));
-        if (!res.ok || saved.error) throw new Error(saved.error || `Server error ${res.status}`);
-        done.push({ size, name, ok: true, length: p.length, width: p.width, id: saved.id });
-      } catch (e) {
-        done.push({ size, ok: false, message: e.message });
+    if (!source || !chosen.length || busy) return;
+    clearResults(); setError('');
+    const stem = stemOf(file?.name) || 'garment';
+    const { w: bw, h: bh } = dimsOf(source.canvas);
+    const made = [];
+    try {
+      for (let i = 0; i < chosen.length; i += 1) {
+        const p = chosen[i];
+        setProgress({ done: i, total: chosen.length, size: p.size });
+        await new Promise((r) => setTimeout(r, 0));              // let the progress paint
+        const px = pixels[p.size];
+        const canvas = px.w === bw && px.h === bh ? source.canvas : renderResized(source.canvas, px.w, px.h);
+        const blob = await toBlob(canvas);
+        made.push({
+          size: p.size, name: fileNameForSize(stem, baseSize, p.size), blob, url: URL.createObjectURL(blob),
+          w: px.w, h: px.h, length: p.length, width: p.width, capped: px.capped,
+        });
+        resultsRef.current = [...made];
+        setResults([...made]);
       }
-      setResults([...done]);
-    }
-    setProgress(null);
-    await loadLibrary();
+    } catch (e) { setError(e.message); } finally { setProgress(null); }
   };
 
-  const failed = results.filter((r) => !r.ok);
+  const downloadZip = async () => {
+    if (!results.length || zipping) return;
+    setZipping(true);
+    try {
+      const files = [];
+      for (const r of results) files.push({ name: r.name, data: new Uint8Array(await r.blob.arrayBuffer()) });
+      saveBlob(new Blob(zipParts(files), { type: 'application/zip' }), `${stemOf(file?.name) || 'garment'}-sizes.zip`);
+    } catch (e) { setError(e.message); } finally { setZipping(false); }
+  };
 
   // ── render ──
+  const trimNote = source && (source.trim.mode === 'color'
+    ? 'No transparent background was found, so the image was trimmed by its corner colour. A PNG with a transparent background trims more cleanly.'
+    : source.trim.mode === 'none'
+      ? 'Nothing could be trimmed: the garment already fills the image, or its background could not be told apart.'
+      : null);
+  const mismatch = source && manual && Number(baseLength) > 0 && Number(baseWidth) > 0
+    && Math.abs((Number(baseWidth) / Number(baseLength)) / aspect - 1) > 0.04;
+
   return (
     <div className="sg-page">
       <header className="sg-header">
         <div>
-          <h1>Garment Size Generator</h1>
-          <p>Pick one garment and create its other sizes with the right length and width. Results are saved to the Garment Manager library.</p>
+          <h1>Size Generator</h1>
+          <p>Upload one garment image. The other sizes are worked out from the size pattern, trimmed to the garment, and ready to download.</p>
         </div>
-        {onOpenGarmentManager && <button className="sg-btn" onClick={onOpenGarmentManager}>Open Garment Manager</button>}
       </header>
-      {error && <div className="sg-banner">{error}<button onClick={() => setError('')}>×</button></div>}
+      {error && <div className="sg-banner">{error}<button onClick={() => setError('')} aria-label="Dismiss">×</button></div>}
 
       <div className="sg-layout">
         <aside className="sg-side">
           <section className="sg-card">
-            <h3>1 · Base garment</h3>
-            <select value={baseId} onChange={(e) => setBaseId(e.target.value)} disabled={loading || busy}>
-              <option value="">{loading ? 'Loading the library…' : `Choose a garment (${library.length})`}</option>
-              {[...new Set(library.map((g) => g.type || 'Other'))].sort().map((type) => (
-                <optgroup key={type} label={type}>
-                  {library.filter((g) => (g.type || 'Other') === type).map((g) => <option key={g.id} value={g.id}>{label(g)}</option>)}
-                </optgroup>
-              ))}
-            </select>
-            {base && (
-              <div className="sg-base">
-                <div className="sg-thumb sg-thumb-big"><img src={base.dataUrl} alt={base.description || base.name} /></div>
+            <h3>1 · Garment image</h3>
+            <div
+              className={`sg-drop ${dragging ? 'dragging' : ''}`}
+              onClick={() => inputRef.current?.click()}
+              onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => { e.preventDefault(); setDragging(false); openFile(e.dataTransfer.files[0]); }}
+            >
+              {source ? <img src={source.preview} alt="Trimmed garment" /> : <span>{loading ? 'Reading the image…' : 'Drop an image, paste, or click to choose'}<br /><small>PNG with a transparent background works best</small></span>}
+            </div>
+            <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { openFile(e.target.files[0]); e.target.value = ''; }} />
+            {source && (
+              <>
                 <dl className="sg-facts">
-                  <dt>Size</dt><dd>{base.size}</dd>
-                  <dt>Length</dt><dd>{fmt(bm.shirtHeightInches)}&quot;</dd>
-                  <dt>Width</dt><dd>{fmt(bm.shirtWidthInches)}&quot;</dd>
-                  <dt>Print area</dt><dd>{fmt(bm.widthInches)}&quot; × {fmt(bm.heightInches)}&quot;, {fmt(bm.topOffsetInches)}&quot; down</dd>
+                  <dt>File</dt><dd title={file?.name}>{file?.name}</dd>
+                  <dt>Original</dt><dd>{source.original.w} × {source.original.h}px</dd>
+                  <dt>Trimmed to</dt><dd>{source.canvas.width} × {source.canvas.height}px</dd>
+                  <dt>Removed</dt><dd>L {source.removed.left} · T {source.removed.top} · R {source.removed.right} · B {source.removed.bottom}px</dd>
                 </dl>
-              </div>
-            )}
-            {base && familyBrand && (base.brand || '') !== familyBrand && (
-              <p className="sg-hint">New sizes will use the brand <b>{familyBrand}</b>, as most of this family does (the base says &ldquo;{base.brand || 'blank'}&rdquo;).</p>
-            )}
-            {mismatch && (
-              <p className="sg-warn">The photo&apos;s own proportions ({baseImg.naturalWidth} × {baseImg.naturalHeight}px) do not match the saved {fmt(bm.shirtWidthInches)}&quot; × {fmt(bm.shirtHeightInches)}&quot;. Generated sizes keep the photo&apos;s proportions and change them by the size ratio, as Mockup Preview does.</p>
+                {trimNote && <p className="sg-warn">{trimNote}</p>}
+              </>
             )}
           </section>
 
-          {base && (
+          {source && (
             <section className="sg-card">
-              <h3>Sizes used to find the pattern</h3>
-              <p className="sg-hint">Garments of the same type and view. Tick the ones that are the same garment in other sizes; the base is always included. The newest record of each size is used.</p>
-              <ul className="sg-members">
-                {[...candidates].sort((a, b) => CHART_SIZES.indexOf(a.size) - CHART_SIZES.indexOf(b.size)).map((g) => {
-                  const m = measurementsOf(g);
-                  const dup = candidates.some((o) => o.id !== g.id && o.size === g.size && garmentSavedAt(o) > garmentSavedAt(g) && memberIds.has(o.id));
-                  return (
-                    <li key={g.id} className={dup ? 'sg-dup' : ''}>
-                      <label>
-                        <input type="checkbox" checked={g.id === base.id || memberIds.has(g.id)} disabled={g.id === base.id || busy} onChange={() => toggleMember(g.id)} />
-                        <span className="sg-size">{g.size}</span>
-                        <span className="sg-member-name" title={label(g)}>{g.description || g.name}</span>
-                        <small>{fmt(m.length)} × {fmt(m.width)}</small>
-                      </label>
-                      {dup && <small className="sg-muted">older copy, ignored</small>}
-                    </li>
-                  );
-                })}
-              </ul>
+              <h3>2 · Garment and size</h3>
+              <label>Type
+                <select value={type} onChange={(e) => setType(e.target.value)}>
+                  {Object.values(PATTERNS).map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+                  <option value="custom">Custom steps</option>
+                </select>
+              </label>
+              <label>Size of this image
+                <select value={baseSize} onChange={(e) => setBaseSize(e.target.value)}>
+                  {SIZE_GROUPS.map((g) => (
+                    <optgroup key={g.id} label={g.label}>{g.sizes.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>
+                  ))}
+                </select>
+              </label>
+              {(detected.type || detected.size) && (
+                <p className="sg-hint">Read from the file name: {[detected.type && PATTERNS[detected.type]?.label, detected.size && `size ${detected.size}`].filter(Boolean).join(', ')}. Change them above if that is wrong.</p>
+              )}
+              {type === 'custom' && (
+                <div className="sg-row2">
+                  <label>Length per size (in)<input type="number" step="0.05" min="0" value={customLen} onChange={(e) => setCustomLen(e.target.value)} /></label>
+                  <label>Width per size (in)<input type="number" step="0.05" min="0" value={customWid} onChange={(e) => setCustomWid(e.target.value)} /></label>
+                </div>
+              )}
+              <div className="sg-row2">
+                <label>Length (in)<input type="number" step="0.01" min="1" value={baseLength} onChange={(e) => { setBaseLength(e.target.value); setManual(true); }} /></label>
+                <label>Width (in)<input type="number" step="0.01" min="1" value={baseWidth} onChange={(e) => { setBaseWidth(e.target.value); setManual(true); }} /></label>
+              </div>
+              <p className="sg-hint">
+                {manual
+                  ? <>You set these. <button className="sg-link" onClick={() => setManual(false)}>Use the suggestion again</button></>
+                  : <>Suggested: length from the {pattern.label.toLowerCase()} pattern for size {baseSize}{suggestion?.fromImage ? ', width from the image\u2019s own proportions' : ''}. Length is collar to hem, width is sleeve tip to sleeve tip. Edit them if you know the real measurements.</>}
+              </p>
+              {mismatch && <p className="sg-warn">These do not match the image&apos;s proportions. Every size keeps the image&apos;s shape and is scaled by its ratio to this one.</p>}
+            </section>
+          )}
+
+          {source && (
+            <section className="sg-card">
+              <h3>Output size</h3>
+              <label>Pixels
+                <select value={mode} onChange={(e) => setMode(e.target.value)}>
+                  <option value="keep">Same pixels per inch as the image</option>
+                  <option value="fit">Same longest side for every size</option>
+                </select>
+              </label>
+              {mode === 'fit' && <label>Longest side (px)<input type="number" min="100" max="6000" step="100" value={longSide} onChange={(e) => setLongSide(e.target.value)} /></label>}
+              <p className="sg-hint">Every file is trimmed to the garment: its canvas is exactly the garment, with no empty sides. Nothing is uploaded; it all happens in your browser.</p>
             </section>
           )}
         </aside>
 
         <section className="sg-main">
-          {!base && <div className="sg-empty">{loading ? 'Loading the garment library…' : 'Choose a base garment on the left.'}</div>}
-          {base && !model && <div className="sg-empty">None of the ticked garments has a standard size (2T to 5XL) and saved measurements, so no pattern can be worked out.</div>}
+          {!source && <div className="sg-empty">{loading ? 'Reading the image…' : 'Choose a garment image on the left to get started.'}</div>}
 
-          {base && model && !plan.length && <div className="sg-empty">The base garment&apos;s size ({base.size || 'none'}) is not on the standard size chart (2T to 5XL). Edit it in Garment Manager first.</div>}
-          {base && model && plan.length > 0 && (
+          {source && (
             <>
               <section className="sg-card">
-                <h3>2 · Size variance</h3>
+                <h3>The size pattern</h3>
                 <p className="sg-lead">
-                  Length grows <b>{fmt(summary?.lengthPerSize)}&quot;</b> per size and width <b>{fmt(summary?.widthPerSize)}&quot;</b> per size on average.
-                  {' '}Length is <b>{fmt(model.a)}×</b> the standard chart length, width is <b>{fmt(model.k, 3)}×</b> the chart body width (the sleeves add the rest).
-                  {summary?.widthStepMin !== null && summary?.widthStepMin !== undefined && <> The measured width steps vary from {fmt(summary.widthStepMin)}&quot; to {fmt(summary.widthStepMax)}&quot;.</>}
+                  <b>{pattern.label}</b> pattern ({pattern.source}): each size up adds <b>{fmt(steps.length)}&quot;</b> to the length and <b>{fmt(steps.width)}&quot;</b> to the width.
+                  {pattern.measuredWidthSteps && <> The measured width steps varied from {fmt(pattern.measuredWidthSteps.min)}&quot; to {fmt(pattern.measuredWidthSteps.max)}&quot;; the pattern is their steady average. </>}
+                  {' '}Youth and toddler sizes are cut differently from adult ones, so they are approximate.
                 </p>
-                <div className="sg-table-wrap">
-                  <table className="sg-table">
-                    <thead>
-                      <tr><th>Size</th><th>Length</th><th>Width</th><th>Δ length</th><th>Δ width</th><th>Width ÷ chart</th><th>Pattern width</th><th>Off pattern</th></tr>
-                    </thead>
-                    <tbody>
-                      {rows.map((r) => (
-                        <tr key={r.id || r.size} className={r.flag ? 'sg-flag' : ''}>
-                          <td><b>{r.size}</b></td>
-                          <td>{fmt(r.length)}&quot;</td>
-                          <td>{fmt(r.width)}&quot;</td>
-                          <td>{r.dLength === null ? '—' : `${signed(r.dLength)}${r.gap > 1 ? ` (${r.gap} sizes)` : ''}`}</td>
-                          <td>{r.dWidth === null ? '—' : `${signed(r.dWidth)}${r.gap > 1 ? ` (${r.gap} sizes)` : ''}`}</td>
-                          <td>{fmt(r.widthRatio, 3)}</td>
-                          <td>{fmt(r.modelWidth)}&quot;</td>
-                          <td>{signed(r.widthError)}&quot;{r.flag ? ' ⚠' : ''}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {rows.some((r) => r.flag) && <p className="sg-hint">⚠ marks a photo whose width or length is more than 0.3&quot; off the pattern the other sizes follow. These are not changed here; generated sizes follow the pattern.</p>}
               </section>
 
               <section className="sg-card">
-                <h3>3 · Sizes to generate</h3>
+                <h3>3 · Choose the sizes to generate</h3>
                 <div className="sg-groups">
                   {SIZE_GROUPS.map((g) => (
                     <span key={g.id} className="sg-group-btns">
@@ -338,73 +360,74 @@ function SizeGenerator({ onOpenGarmentManager }) {
                     </span>
                   ))}
                 </div>
-                <div className="sg-table-wrap">
-                  <table className="sg-table sg-targets">
-                    <thead>
-                      <tr><th /><th>Size</th><th>Preview</th><th>Length</th><th>Width</th><th>Δ vs previous</th><th>Print area</th><th>Note</th></tr>
-                    </thead>
-                    <tbody>
-                      {SIZE_GROUPS.map((group) => (
-                        <React.Fragment key={group.id}>
-                          <tr className="sg-group-row"><td colSpan={8}>{group.label}{group.id !== groupOf(base.size) ? ' · a different cut from the base; treat these as approximate' : ''}</td></tr>
-                          {group.sizes.map((s, i) => {
-                            const p = planBySize[s];
-                            if (!p) return null;
-                            const prev = i > 0 ? planBySize[group.sizes[i - 1]] : null;
-                            const exists = existingSizes.has(s);
-                            // A size the library has shows what it really holds, not the pattern.
-                            const have = exists ? members.find((m) => m.size === s) : null;
-                            const hbm = have?.bodyMapping || p.bodyMapping;
-                            return (
-                              <tr key={s} className={exists ? 'sg-exists' : selected.has(s) ? 'sg-on' : ''}>
-                                <td><input type="checkbox" checked={selected.has(s) && !exists} disabled={exists || busy} onChange={() => toggleSize(s)} aria-label={`Generate ${s}`} /></td>
-                                <td><b>{s}</b></td>
-                                <td>
-                                  <div className="sg-thumb sg-thumb-scaled">
-                                    {(have?.dataUrl || thumbs[s]) ? (
-                                      <img src={have?.dataUrl || thumbs[s]} alt={s}
-                                        style={{ width: `${Math.max(12, ((have ? Number(hbm.shirtWidthInches) || p.width : p.width) / maxWidthIn) * 100)}%` }} />
-                                    ) : null}
-                                  </div>
-                                </td>
-                                <td>{fmt(have ? hbm.shirtHeightInches : p.length)}&quot;</td>
-                                <td>{fmt(have ? hbm.shirtWidthInches : p.width)}&quot;</td>
-                                <td>{prev ? `${signed(round2(p.length - prev.length))} / ${signed(round2(p.width - prev.width))}` : '—'}</td>
-                                <td>{fmt(hbm.widthInches)}&quot; × {fmt(hbm.heightInches)}&quot;</td>
-                                <td>{exists ? <span className="sg-pill sg-pill-have">In library</span> : <span className={`sg-pill sg-pill-${p.confidence.replace(/\s+/g, '-')}`}>{p.confidence}</span>}</td>
-                              </tr>
-                            );
-                          })}
-                        </React.Fragment>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="sg-actions">
-                  <button className="sg-btn sg-btn-primary" onClick={generate} disabled={!toMake.length || busy || overLimit || !baseImg}>
-                    {busy ? `Generating ${progress.size}… (${progress.done + 1} of ${progress.total})` : `Generate ${toMake.length} size${toMake.length === 1 ? '' : 's'}`}
-                  </button>
-                  {overLimit && <span className="sg-warn-inline">The library holds at most {MAX_GARMENTS} garments; delete some first.</span>}
-                  {!toMake.length && !busy && <span className="sg-muted">Tick the sizes to create. Sizes the family already has are not touched.</span>}
-                  {busy && <span className="sg-bar"><span style={{ width: `${(progress.done / progress.total) * 100}%` }} /></span>}
-                </div>
-
-                {results.length > 0 && (
-                  <div className="sg-results">
-                    <h4>{failed.length ? `${results.length - failed.length} saved, ${failed.length} failed` : `${results.length} saved to the library`}</h4>
-                    <ul>
-                      {results.map((r) => (
-                        <li key={r.size} className={r.ok ? 'ok' : 'bad'}>
-                          <span>{r.ok ? '✓' : '✕'}</span><b>{r.size}</b>
-                          {r.ok ? <>{r.name} · {fmt(r.length)}&quot; × {fmt(r.width)}&quot;</> : <>{r.message}</>}
-                        </li>
-                      ))}
-                    </ul>
-                    {!busy && !failed.length && onOpenGarmentManager && <button className="sg-btn" onClick={onOpenGarmentManager}>View them in Garment Manager</button>}
+                {!plan.length && <p className="sg-warn">Enter the length and width of this image above to see the sizes.</p>}
+                {plan.length > 0 && (
+                  <div className="sg-table-wrap">
+                    <table className="sg-table">
+                      <thead>
+                        <tr><th /><th>Size</th><th>Preview</th><th>Length</th><th>Width</th><th>Δ vs previous</th><th>Output</th><th>Note</th></tr>
+                      </thead>
+                      <tbody>
+                        {SIZE_GROUPS.map((group) => (
+                          <React.Fragment key={group.id}>
+                            <tr className="sg-group-row"><td colSpan={8}>{group.label}</td></tr>
+                            {group.sizes.map((s) => {
+                              const p = planBySize[s];
+                              if (!p) return null;
+                              const px = pixels[s];
+                              return (
+                                <tr key={s} className={s === baseSize ? 'sg-base-row' : selected.has(s) ? 'sg-on' : ''}>
+                                  <td><input type="checkbox" checked={selected.has(s)} disabled={busy} onChange={() => toggle(s)} aria-label={`Generate ${s}`} /></td>
+                                  <td><b>{s}</b></td>
+                                  <td>
+                                    <div className="sg-thumb">
+                                      {thumbs[s] && <img src={thumbs[s]} alt={s} style={{ width: `${Math.max(12, (p.width / maxWidthIn) * 100)}%` }} />}
+                                    </div>
+                                  </td>
+                                  <td>{fmt(p.length)}&quot;</td>
+                                  <td>{fmt(p.width)}&quot;</td>
+                                  <td>{p.dLength === null ? '—' : `${signed(p.dLength)} / ${signed(p.dWidth)}`}</td>
+                                  <td>{px ? `${px.w} × ${px.h}px${px.capped ? ' (capped)' : ''}` : '—'}</td>
+                                  <td><span className={`sg-pill sg-pill-${p.note.replace(/\s+/g, '-')}`}>{p.note}</span></td>
+                                </tr>
+                              );
+                            })}
+                          </React.Fragment>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
+
+                <div className="sg-actions">
+                  <button className="sg-btn sg-btn-primary" onClick={generate} disabled={!chosen.length || busy}>
+                    {busy ? `Generating ${progress.size}… (${progress.done + 1} of ${progress.total})` : `Generate ${chosen.length || ''} size${chosen.length === 1 ? '' : 's'}`}
+                  </button>
+                  {!chosen.length && !busy && <span className="sg-muted">Tick the sizes you want. The size of this image can be included to get it trimmed.</span>}
+                  {busy && <span className="sg-bar"><span style={{ width: `${(progress.done / progress.total) * 100}%` }} /></span>}
+                </div>
               </section>
+
+              {results.length > 0 && (
+                <section className="sg-card">
+                  <div className="sg-results-head">
+                    <h3>{busy ? 'Generating…' : `${results.length} file${results.length === 1 ? '' : 's'} ready`}</h3>
+                    {!busy && <button className="sg-btn sg-btn-primary" onClick={downloadZip} disabled={zipping}>{zipping ? 'Making the ZIP…' : 'Download all (ZIP)'}</button>}
+                  </div>
+                  <ul className="sg-results">
+                    {results.map((r) => (
+                      <li key={r.size}>
+                        <div className="sg-thumb sg-thumb-result"><img src={r.url} alt={r.size} /></div>
+                        <div className="sg-result-text">
+                          <b>{r.name}</b>
+                          <span>{r.w} × {r.h}px · garment {fmt(r.length)}&quot; × {fmt(r.width)}&quot; · {kb(r.blob.size)}{r.capped ? ' · capped at 6000px' : ''}</span>
+                        </div>
+                        <button className="sg-btn" onClick={() => saveBlob(r.blob, r.name)}>Download</button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
             </>
           )}
         </section>

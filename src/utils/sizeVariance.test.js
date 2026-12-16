@@ -1,203 +1,221 @@
 import { describe, expect, it } from 'vitest';
 import {
-  aspectMismatch, fitFamily, majority, measurementsOf, nameForSize, newestPerSize, outputPixels, planTargets,
-  predictSize, sameBrand, stepSummary, suggestFamily, varianceRows,
+  PATTERNS, absoluteSize, customPattern, detectGarment, fileNameForSize, fitLine, groupOf, nameForSize,
+  outputSize, perSize, planSizes, stemOf, suggestBase, trimBounds,
 } from './sizeVariance';
 
-// The Gildan adult rows and the Midweight youth rows from the Garment Manager.
-const ADULT = [['L', 30, 38.31], ['XL', 31, 41.07], ['2XL', 32, 44.74], ['3XL', 33, 48.26], ['4XL', 34, 51.91], ['5XL', 35, 55.3]]
-  .map(([size, length, width]) => ({ size, length, width }));
-const YOUTH = [['YM', 20.05, 26.03], ['YL', 21.26, 28.32], ['YXL', 22.83, 29.59]]
-  .map(([size, length, width]) => ({ size, length, width }));
-
-describe('family model', () => {
-  it('finds the Gildan adult pattern: length = chart length, width = 1.726 x chart body width', () => {
-    const m = fitFamily(ADULT);
-    expect(m.a).toBeCloseTo(1, 4);
-    expect(m.k).toBeCloseTo(1.7258, 3);
-    expect(m.n).toBe(6);
+describe('patterns learned from the reference sizes', () => {
+  it('t-shirt: length +1.00" and width +3.46" per size, as in the Gildan figures', () => {
+    expect(perSize(PATTERNS.tshirt)).toEqual({ length: 1, width: 3.46 });
+    expect(PATTERNS.tshirt.measuredWidthSteps).toEqual({ min: 2.76, max: 3.67 });
   });
 
-  it('predicts every adult size within half an inch of the measured photos', () => {
-    const m = fitFamily(ADULT);
-    for (const r of ADULT) {
-      const p = predictSize(r.size, m);
-      expect(p.length).toBeCloseTo(r.length, 2);
-      expect(Math.abs(p.width - r.width)).toBeLessThan(0.5);
-    }
+  it('hoodie: length +1.14" and width +3.72" per size', () => {
+    expect(perSize(PATTERNS.hoodie)).toEqual({ length: 1.14, width: 3.72 });
+    expect(PATTERNS.hoodie.measuredWidthSteps.min).toBeCloseTo(3.72, 2);
   });
 
-  it('fills in the missing adult sizes', () => {
-    const m = fitFamily(ADULT);
-    expect(predictSize('XS', m)).toEqual({ length: 27, width: 28.48 });
-    expect(predictSize('S', m)).toEqual({ length: 28, width: 31.07 });
-    expect(predictSize('M', m)).toEqual({ length: 29, width: 34.52 });
+  it('reproduces the reference sizes closely', () => {
+    const L = absoluteSize(PATTERNS.tshirt, 'L');
+    expect(L.length).toBe(30);
+    expect(L.width).toBeCloseTo(38.31, 0);       // within half an inch of the measured photo
+    const h = absoluteSize(PATTERNS.hoodie, 'XL');
+    expect(h.length).toBeCloseTo(34.18, 1);
+    expect(h.width).toBeCloseTo(48.41, 0);
   });
 
-  it('keeps the youth garment separate: it is a shorter cut than the chart', () => {
-    const m = fitFamily(YOUTH);
-    expect(m.a).toBeCloseTo(0.853, 2);
-    expect(m.k).toBeCloseTo(1.691, 2);
-    expect(predictSize('YS', m).length).toBeCloseTo(18.77, 2);
-  });
-
-  it('survives one badly measured photo (median, not mean)', () => {
-    const bad = ADULT.map((r) => (r.size === '3XL' ? { ...r, width: 70 } : r));
-    expect(fitFamily(bad).k).toBeCloseTo(1.73, 1);
-  });
-
-  it('returns null when no member is on the chart', () => {
-    expect(fitFamily([{ size: 'XXXL', length: 30, width: 40 }])).toBeNull();
+  it('fits a straight line', () => {
+    const f = fitLine([1, 2, 3], [3, 5, 7]);
+    expect(f.slope).toBeCloseTo(2, 6);
+    expect(f.intercept).toBeCloseTo(1, 6);
   });
 });
 
-describe('variance table', () => {
-  const m = fitFamily(ADULT);
-  const rows = varianceRows(ADULT, m, 0.3);
-
-  it('reports the uneven steps between sizes', () => {
-    expect(rows.map((r) => r.dWidth)).toEqual([null, 2.76, 3.67, 3.52, 3.65, 3.39]);
-    expect(rows.map((r) => r.dLength)).toEqual([null, 1, 1, 1, 1, 1]);
+describe('suggesting the base size', () => {
+  it('takes the length from the pattern and the width from the image proportions', () => {
+    const s = suggestBase(PATTERNS.tshirt, 'L', 38.31 / 30);
+    expect(s.length).toBe(30);
+    expect(s.width).toBeCloseTo(38.31, 1);
+    expect(s.fromImage).toBe(true);
   });
 
-  it('flags the two photos that sit off the pattern', () => {
-    expect(rows.filter((r) => r.flag).map((r) => r.size)).toEqual(['L', 'XL']);
-    expect(rows[0].widthError).toBeCloseTo(0.34, 2);
-    expect(rows[1].widthError).toBeCloseTo(-0.35, 2);
+  it('falls back to the pattern width when the image shape is not believable', () => {
+    const s = suggestBase(PATTERNS.tshirt, 'L', 9);
+    expect(s.fromImage).toBe(false);
+    expect(s.width).toBeCloseTo(38, 0);
   });
 
-  it('summarises the average step', () => {
-    const s = stepSummary(rows);
-    expect(s.widthPerSize).toBeCloseTo(3.46, 2);
-    expect(s.lengthPerSize).toBe(1);
-    expect(s.widthStepMin).toBe(2.76);
-    expect(s.widthStepMax).toBe(3.67);
-  });
-
-  it('orders by chart, not by the order given', () => {
-    const shuffled = [ADULT[3], ADULT[0], ADULT[5], ADULT[1]];
-    expect(varianceRows(shuffled, m).map((r) => r.size)).toEqual(['L', 'XL', '3XL', '5XL']);
+  it('knows nothing about a size that is not on the chart', () => {
+    expect(suggestBase(PATTERNS.tshirt, 'XXXL', 1.2)).toBeNull();
   });
 });
 
-describe('planning sizes from a base', () => {
-  const m = fitFamily(ADULT);
-  const base = {
-    id: 'g1', size: 'L',
-    bodyMapping: { shirtWidthInches: 38.31, shirtHeightInches: 30, widthInches: 13, heightInches: 14.5, topOffsetInches: 3 },
-  };
-  const existing = new Set(ADULT.map((r) => r.size));
-  const plan = planTargets(base, m, ['XS', 'M', 'XL', '5XL'], existing);
+describe('planning sizes from one base', () => {
+  const plan = planSizes({ pattern: PATTERNS.tshirt, baseSize: 'L', baseLength: 30, baseWidth: 38.31 });
   const by = Object.fromEntries(plan.map((p) => [p.size, p]));
 
-  it('gives each size its modelled length and width', () => {
-    expect(by.XS.bodyMapping.shirtHeightInches).toBe(27);
-    expect(by.XS.bodyMapping.shirtWidthInches).toBe(28.48);
-    expect(by['5XL'].bodyMapping.shirtWidthInches).toBe(55.23);
+  it('keeps the base exactly as given', () => {
+    expect(by.L).toMatchObject({ length: 30, width: 38.31, rW: 1, rL: 1, note: 'original' });
   });
 
-  it('scales the image from the base photo\'s own measured size', () => {
-    expect(by.XS.rW).toBeCloseTo(28.48 / 38.31, 3);
-    expect(by.XS.rL).toBeCloseTo(27 / 30, 3);
-    // The photo's proportions are kept: image aspect x (rW / rL) equals the new width / length.
-    const photoAspect = 38.31 / 30;
-    expect(photoAspect * (by.XS.rW / by.XS.rL)).toBeCloseTo(28.48 / 27, 3);
+  it('steps length by 1" and width by about 3.46" per size', () => {
+    expect(by.XL.length).toBe(31);
+    expect(by.XL.width).toBeCloseTo(38.31 + 3.46, 1);
+    expect(by['5XL'].length).toBe(35);
+    expect(by['5XL'].width).toBeCloseTo(38.31 + 5 * 3.46, 0);
+    expect(by.S.length).toBe(28);
+    expect(by.S.width).toBeCloseTo(38.31 - 2 * 3.46, 0);         // S is 4" of chart width under L
   });
 
-  it('falls back to the pattern when the base has no saved measurements', () => {
-    const bare = { id: 'b', size: 'L', bodyMapping: {} };
-    expect(planTargets(bare, m, ['L'])[0].rW).toBe(1);
+  it('follows the chart for the half step between XS and S', () => {
+    expect(by.S.width - by.XS.width).toBeCloseTo(0.75 * 3.46, 1);   // chart: 16.5" to 18" = 1.5" body width
+    expect(by.M.width - by.S.width).toBeCloseTo(3.46, 1);
   });
 
-  it('scales the print area with the garment', () => {
-    expect(by['5XL'].bodyMapping.widthInches).toBeCloseTo(13 * (55.23 / 38.31), 2);
-    expect(by['5XL'].bodyMapping.heightInches).toBeCloseTo(14.5 * (35 / 30), 2);
-    expect(by['5XL'].bodyMapping.topOffsetInches).toBeCloseTo(3 * (35 / 30), 2);
+  it('gives the step from the previous size in the same group', () => {
+    expect(by.XS.dLength).toBeNull();
+    expect(by.XL.dLength).toBe(1);
+    expect(by.XL.dWidth).toBeCloseTo(3.46, 1);
+    expect(by.YS.dLength).toBeNull();      // first of the youth group
   });
 
-  it('keeps a zero top offset at zero and leaves fields it does not know alone', () => {
-    const b = { ...base, bodyMapping: { ...base.bodyMapping, topOffsetInches: 0, sideOffsetInches: 1.5 } };
-    const p = planTargets(b, m, ['XL'], existing)[0].bodyMapping;
-    expect(p.topOffsetInches).toBe(0);
-    expect(p.sideOffsetInches).toBe(1.5);
+  it('says how far to trust each size', () => {
+    expect(by.XL.note).toBe('within reference');
+    expect(by.XS.note).toBe('extrapolated');
+    expect(by.M.note).toBe('extrapolated');
+    expect(by.YM.note).toBe('different cut');
+    expect(by['2T'].note).toBe('different cut');
   });
 
-  it('marks sizes the family already has, and how far a size is from the measured range', () => {
-    expect(by.XL.exists).toBe(true);
-    expect(by.XS.exists).toBe(false);
-    expect(by.XS.confidence).toBe('extrapolated');
-    expect(by.M.confidence).toBe('extrapolated');
-    expect(by['5XL'].confidence).toBe('measured range');
-    // Across the adult / youth / toddler line the cut itself changes.
-    expect(planTargets(base, m, ['2T', 'YM'], existing).map((p) => p.confidence)).toEqual(['different cut', 'different cut']);
-    // One measured size far from the target: far from base.
-    const only5xl = fitFamily([ADULT[5]]);
-    const b5 = { id: 'g5', size: '5XL', bodyMapping: { shirtWidthInches: 55.3, shirtHeightInches: 35 } };
-    expect(planTargets(b5, only5xl, ['XS', 'L'], new Set(['5XL'])).map((p) => p.confidence)).toEqual(['far from base', 'far from base']);
-  });
-});
-
-describe('image size', () => {
-  it('keeps the base pixels per inch, within 400 to 1400 px', () => {
-    expect(outputPixels(800, 620, 1, 1)).toEqual({ w: 800, h: 620 });
-    const small = outputPixels(800, 620, 0.35, 0.52);
-    expect(Math.max(small.w, small.h)).toBe(400);
-    expect(small.w / small.h).toBeCloseTo((800 * 0.35) / (620 * 0.52), 1);
-    const big = outputPixels(1200, 900, 1.8, 1.4);
-    expect(Math.max(big.w, big.h)).toBe(1400);
+  it('scales the image by the ratio to the base', () => {
+    expect(by.XL.rL).toBeCloseTo(31 / 30, 6);
+    expect(by.XL.rW).toBeCloseTo(by.XL.width / 38.31, 6);
   });
 
-  it('notices when the saved size disagrees with the image', () => {
-    expect(aspectMismatch(800, 620, 38.31, 30)).toBe(false);   // 1.290 vs 1.277
-    expect(aspectMismatch(800, 800, 38.31, 30)).toBe(true);
-    expect(aspectMismatch(0, 0, 38.31, 30)).toBe(false);
-  });
-});
-
-describe('library helpers', () => {
-  it('treats a one-letter brand typo as the same maker', () => {
-    expect(sameBrand('Gilden', 'Gildan')).toBe(true);
-    expect(sameBrand('', '')).toBe(true);
-    expect(sameBrand('Gildan', '')).toBe(false);
-    expect(sameBrand('Gildan', 'Bella Canvas')).toBe(false);
+  it('anchors a hoodie on its own base, whatever size it is', () => {
+    const h = planSizes({ pattern: PATTERNS.hoodie, baseSize: 'M', baseLength: 31.9, baseWidth: 40.97 });
+    const row = Object.fromEntries(h.map((p) => [p.size, p]));
+    expect(row.M.length).toBe(31.9);
+    expect(row.L.length).toBeCloseTo(33.04, 1);
+    expect(row.L.width).toBeCloseTo(44.69, 0);
+    expect(row['5XL'].width).toBeCloseTo(63.3, 0);
   });
 
-  it('suggests the family by product, view, colour, gender and maker', () => {
-    const g = (id, o) => ({ id, type: 'T-Shirt', side: 'front', colorHex: '#000000', gender: 'Unisex', brand: 'Gildan', size: 'L', ...o });
-    const lib = [
-      g('L', { brand: 'Gilden' }), g('XL'), g('2XL'),
-      g('YM', { brand: '' }), g('back', { side: 'back' }), g('hood', { type: 'Hoodie' }), g('white', { colorHex: '#ffffff' }),
-    ];
-    expect(suggestFamily(lib[0], lib).map((x) => x.id)).toEqual(['L', 'XL', '2XL']);
+  it('uses typed-in steps for a custom garment', () => {
+    const c = planSizes({ pattern: customPattern(1.5, 4), baseSize: 'L', baseLength: 30, baseWidth: 40 });
+    const row = Object.fromEntries(c.map((p) => [p.size, p]));
+    expect(row.XL.length).toBe(31.5);
+    expect(row.XL.width).toBe(44);
+    expect(row['2XL'].width).toBe(48);
   });
 
-  it('keeps only the newest record of a size', () => {
-    const list = [{ id: 'a', size: 'L', t: 1 }, { id: 'b', size: 'L', t: 2 }, { id: 'c', size: 'XL', t: 1 }];
-    expect(newestPerSize(list, (x) => x.t).map((x) => x.id).sort()).toEqual(['b', 'c']);
+  it('never goes to zero or below', () => {
+    const tiny = planSizes({ pattern: customPattern(50, 50), baseSize: '5XL', baseLength: 10, baseWidth: 10 });
+    expect(tiny.every((p) => p.length >= 1 && p.width >= 1)).toBe(true);
   });
 
-  it('reads measurements from a garment record', () => {
-    expect(measurementsOf({ id: 'x', size: 'L', bodyMapping: { shirtHeightInches: '30', shirtWidthInches: 38.31 } }))
-      .toEqual({ id: 'x', size: 'L', length: 30, width: 38.31 });
+  it('plans nothing without a usable base', () => {
+    expect(planSizes({ pattern: PATTERNS.tshirt, baseSize: 'L', baseLength: 0, baseWidth: 38 })).toEqual([]);
+    expect(planSizes({ pattern: PATTERNS.tshirt, baseSize: 'nope', baseLength: 30, baseWidth: 38 })).toEqual([]);
+  });
+
+  it('groups sizes', () => {
+    expect(groupOf('XL')).toBe('adult');
+    expect(groupOf('YM')).toBe('youth');
+    expect(groupOf('3T')).toBe('toddler');
   });
 });
 
-describe('majority', () => {
-  it('takes the common value, so one typo does not spread', () => {
-    expect(majority(['Gilden', 'Gildan', 'Gildan', 'Gildan', '', 'Gildan'])).toBe('Gildan');
-    expect(majority(['', null, undefined])).toBeNull();
-    expect(majority(['A', 'B'])).toBe('A');
+describe('output size', () => {
+  it('keeps the uploaded pixels per inch', () => {
+    expect(outputSize(2000, 1500, 1, 1)).toEqual({ w: 2000, h: 1500, capped: false });
+    expect(outputSize(2000, 1500, 0.5, 0.8)).toEqual({ w: 1000, h: 1200, capped: false });
+  });
+
+  it('can give every size the same longest side', () => {
+    const a = outputSize(2000, 1500, 0.5, 0.8, { mode: 'fit', longSide: 1000 });
+    const b = outputSize(2000, 1500, 1.4, 1.2, { mode: 'fit', longSide: 1000 });
+    expect(Math.max(a.w, a.h)).toBe(1000);
+    expect(Math.max(b.w, b.h)).toBe(1000);
+    expect(b.w / b.h).toBeCloseTo((2000 * 1.4) / (1500 * 1.2), 2);
+  });
+
+  it('caps very large images', () => {
+    const o = outputSize(6000, 5000, 1.4, 1.2, { maxLong: 6000 });
+    expect(Math.max(o.w, o.h)).toBe(6000);
+    expect(o.capped).toBe(true);
   });
 });
 
-describe('names', () => {
-  it('swaps the size word and appends one when there is none', () => {
+// RGBA canvas: `rect` filled with `px`, the rest `bg`.
+function image(w, h, bg, rect, px) {
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i += 1) data.set(bg, i * 4);
+  if (rect) {
+    for (let y = rect.y; y < rect.y + rect.h; y += 1) {
+      for (let x = rect.x; x < rect.x + rect.w; x += 1) data.set(px, (y * w + x) * 4);
+    }
+  }
+  return data;
+}
+
+describe('trim', () => {
+  it('cuts a transparent canvas down to the garment', () => {
+    const d = image(20, 16, [0, 0, 0, 0], { x: 5, y: 3, w: 8, h: 6 }, [10, 20, 30, 255]);
+    expect(trimBounds(d, 20, 16)).toEqual({ x: 5, y: 3, w: 8, h: 6, mode: 'alpha' });
+  });
+
+  it('ignores a faint shadow in the margin', () => {
+    const d = image(20, 16, [0, 0, 0, 0], { x: 5, y: 3, w: 8, h: 6 }, [10, 20, 30, 255]);
+    d.set([0, 0, 0, 6], (0 * 20 + 0) * 4);                       // alpha 6: below the cut-off
+    d.set([0, 0, 0, 40], (15 * 20 + 19) * 4);                    // alpha 40: counts
+    // The faint pixel at the top-left is skipped; the one at the bottom-right is real content.
+    expect(trimBounds(d, 20, 16)).toEqual({ x: 5, y: 3, w: 15, h: 13, mode: 'alpha' });
+  });
+
+  it('trims an opaque image by its corner colour', () => {
+    const d = image(20, 16, [250, 250, 250, 255], { x: 2, y: 4, w: 10, h: 5 }, [30, 30, 30, 255]);
+    expect(trimBounds(d, 20, 16)).toEqual({ x: 2, y: 4, w: 10, h: 5, mode: 'color' });
+  });
+
+  it('keeps a one pixel garment', () => {
+    const d = image(9, 9, [0, 0, 0, 0], { x: 4, y: 6, w: 1, h: 1 }, [1, 2, 3, 255]);
+    expect(trimBounds(d, 9, 9)).toEqual({ x: 4, y: 6, w: 1, h: 1, mode: 'alpha' });
+  });
+
+  it('leaves an image with nothing to trim alone', () => {
+    expect(trimBounds(image(8, 6, [0, 0, 0, 0]), 8, 6)).toEqual({ x: 0, y: 0, w: 8, h: 6, mode: 'none' });
+    expect(trimBounds(image(8, 6, [90, 90, 90, 255]), 8, 6)).toEqual({ x: 0, y: 0, w: 8, h: 6, mode: 'none' });
+  });
+
+  it('keeps a garment that already touches every edge', () => {
+    const d = image(8, 6, [0, 0, 0, 0], { x: 0, y: 0, w: 8, h: 6 }, [5, 5, 5, 255]);
+    d.set([0, 0, 0, 0], 0);                                      // one clear corner so the alpha channel is in use
+    expect(trimBounds(d, 8, 6)).toEqual({ x: 0, y: 0, w: 8, h: 6, mode: 'alpha' });
+  });
+});
+
+describe('names and detection', () => {
+  it('guesses the garment and size from a file name', () => {
+    expect(detectGarment('White-Hoodie-Front-Medium.png')).toEqual({ type: 'hoodie', size: 'M' });
+    expect(detectGarment('Gildan-Tshirt-2XL.png')).toEqual({ type: 'tshirt', size: '2XL' });
+    expect(detectGarment('Tee-5X.png')).toEqual({ type: 'tshirt', size: '5XL' });
+    expect(detectGarment('XL Tshirt.png')).toEqual({ type: 'tshirt', size: 'XL' });
+    expect(detectGarment('photo.png')).toEqual({ type: null, size: null });
+    expect(detectGarment('White-Hoodie-Front-XL1.png').size).toBeNull();
+  });
+
+  it('names each output file after its size', () => {
+    expect(fileNameForSize('White-Hoodie-Front-Medium', 'M', 'L')).toBe('White-Hoodie-Front-Large.png');
+    expect(fileNameForSize('White-Hoodie-Front-Medium', 'M', '2XL')).toBe('White-Hoodie-Front-2X.png');
+    expect(fileNameForSize('photo', 'L', 'XL')).toBe('photo-XL.png');
+    expect(fileNameForSize('My Shirt Large', 'L', 'S')).toBe('My-Shirt-Small.png');
+    expect(fileNameForSize('', 'L', 'M')).toBe('garment-M.png');
+  });
+
+  it('keeps the descriptive names', () => {
     expect(nameForSize('Large Tshirt', 'L', 'XL')).toBe('XL Tshirt');
-    expect(nameForSize('Large Tshirt', 'L', 'S')).toBe('Small Tshirt');
-    expect(nameForSize('XL Tshirt', 'XL', 'L')).toBe('Large Tshirt');
-    expect(nameForSize('2X Tshirt', '2XL', 'M')).toBe('Medium Tshirt');
-    expect(nameForSize('Midweight Youth T Shirt Front YXL', 'YXL', 'YM')).toBe('Midweight Youth T Shirt Front YM');
     expect(nameForSize('Basic Tee', 'L', 'XS')).toBe('Basic Tee XS');
-    expect(nameForSize('', 'L', 'M')).toBe('Garment Medium');
+    expect(stemOf('a.b.png')).toBe('a.b');
   });
 });

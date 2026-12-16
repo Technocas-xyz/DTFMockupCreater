@@ -735,7 +735,7 @@ function App() {
     }
 
     if (currentPage === 'sizegen') {
-      return <SizeGenerator onOpenGarmentManager={() => setCurrentPage('garments')} />;
+      return <SizeGenerator />;
     }
 
     if (currentPage === 'vault') {
