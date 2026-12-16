@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './SizeGenerator.css';
 import {
   PATTERNS, SIZE_GROUPS, customPattern, detectGarment, fileNameForSize, outputSize, perSize,
-  planSizes, round2, stemOf, suggestBase, trimBounds,
+  planSizes, round2, stemOf, suggestBase, trimBounds, contentExtent,
 } from '../utils/sizeVariance';
 import { zipParts } from '../utils/zip';
 
@@ -17,7 +17,10 @@ import { zipParts } from '../utils/zip';
 //  3. The sizes you tick are drawn at their own length and width, each trimmed
 //     to the garment, and offered as PNGs (one by one, or all in a ZIP).
 
-const MAX_SOURCE_MP = 100;
+const MAX_SOURCE_MP = 400;   // what the browser is asked to open at all
+const DIRECT_MP = 40;        // up to this, the trim reads every pixel in one go
+const DETECT_LONG = 2048;    // above it, the trim box is found on a copy this size first
+const WORK_LONG = 8000;      // longest side kept after trimming (outputs are capped at 6000)
 const PROXY_LONG = 480;
 const THUMB_LONG = 150;
 
@@ -70,26 +73,74 @@ function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+// Copy part of an image onto a new canvas of dw × dh.
+function drawRegion(img, sx, sy, sw, sh, dw, dh, forReading = false) {
+  const c = document.createElement('canvas');
+  c.width = dw; c.height = dh;
+  const ctx = c.getContext('2d', forReading ? { willReadFrequently: true } : undefined);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+  return c;
+}
+const pixelsOf = (c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+
+// Trim box of a very large image without ever holding all of its pixels:
+// find it on a small copy, then pin each edge exactly on a thin full-size strip.
+function trimLarge(img, w, h) {
+  const k = DETECT_LONG / Math.max(w, h);
+  const dw = Math.max(1, Math.round(w * k));
+  const dh = Math.max(1, Math.round(h * k));
+  const rough = trimBounds(pixelsOf(drawRegion(img, 0, 0, w, h, dw, dh, true)), dw, dh);
+  if (rough.mode === 'none') return { x: 0, y: 0, w, h, mode: 'none' };
+  const sx = w / dw; const sy = h / dh;
+  const m = Math.ceil(Math.max(sx, sy)) * 2 + 2;                // search either side of each rough edge
+  const clampX = (v) => Math.max(0, Math.min(w, Math.round(v)));
+  const clampY = (v) => Math.max(0, Math.min(h, Math.round(v)));
+  const x0 = rough.x * sx; const x1 = (rough.x + rough.w) * sx;
+  const y0 = rough.y * sy; const y1 = (rough.y + rough.h) * sy;
+  const spanX = [clampX(x0 - m), clampX(x1 + m)];
+  const spanY = [clampY(y0 - m), clampY(y1 + m)];
+  const strip = (ax, bx, ay, by) => {
+    const sw = bx - ax; const sh = by - ay;
+    if (sw <= 0 || sh <= 0) return null;
+    const e = contentExtent(pixelsOf(drawRegion(img, ax, ay, sw, sh, sw, sh, true)), sw, sh, rough.mode, rough.ref);
+    return e && { x0: ax + e.x0, x1: ax + e.x1, y0: ay + e.y0, y1: ay + e.y1 };
+  };
+  const L = strip(clampX(x0 - m), clampX(x0 + m), spanY[0], spanY[1]);
+  const R = strip(clampX(x1 - m), clampX(x1 + m), spanY[0], spanY[1]);
+  const T = strip(spanX[0], spanX[1], clampY(y0 - m), clampY(y0 + m));
+  const B = strip(spanX[0], spanX[1], clampY(y1 - m), clampY(y1 + m));
+  const left = L ? L.x0 : clampX(x0);
+  const right = R ? R.x1 : clampX(x1) - 1;
+  const top = T ? T.y0 : clampY(y0);
+  const bottom = B ? B.y1 : clampY(y1) - 1;
+  return { x: left, y: top, w: Math.max(1, right - left + 1), h: Math.max(1, bottom - top + 1), mode: rough.mode };
+}
+
 // Read the file, cut it down to the garment, and keep a small copy for previews.
+// Very large images are trimmed in pieces and kept at WORK_LONG on the long
+// side; the files made from them are capped at 6000px anyway.
 async function readGarment(file) {
   const url = URL.createObjectURL(file);
   try {
     const img = await loadImage(url);
     const w = img.naturalWidth;
     const h = img.naturalHeight;
-    if (w * h > MAX_SOURCE_MP * 1e6) throw new Error(`The image is ${(w * h / 1e6).toFixed(0)} MP; up to ${MAX_SOURCE_MP} MP is supported.`);
-    const full = document.createElement('canvas');
-    full.width = w; full.height = h;
-    const fctx = full.getContext('2d', { willReadFrequently: true });
-    fctx.drawImage(img, 0, 0);
-    const trim = trimBounds(fctx.getImageData(0, 0, w, h).data, w, h);
-    const canvas = document.createElement('canvas');
-    canvas.width = trim.w; canvas.height = trim.h;
-    canvas.getContext('2d').drawImage(full, trim.x, trim.y, trim.w, trim.h, 0, 0, trim.w, trim.h);
-    const k = Math.min(1, PROXY_LONG / Math.max(trim.w, trim.h));
-    const proxy = k < 1 ? renderResized(canvas, Math.max(1, Math.round(trim.w * k)), Math.max(1, Math.round(trim.h * k))) : canvas;
+    if (w * h > MAX_SOURCE_MP * 1e6) throw new Error(`The image is ${(w * h / 1e6).toFixed(0)} MP (${w} × ${h}px); up to ${MAX_SOURCE_MP} MP can be opened.`);
+    let trim;
+    if (w * h <= DIRECT_MP * 1e6) {
+      trim = trimBounds(pixelsOf(drawRegion(img, 0, 0, w, h, w, h, true)), w, h);
+    } else {
+      trim = trimLarge(img, w, h);
+    }
+    const r = Math.min(1, WORK_LONG / Math.max(trim.w, trim.h));
+    const cw = Math.max(1, Math.round(trim.w * r));
+    const ch = Math.max(1, Math.round(trim.h * r));
+    const canvas = drawRegion(img, trim.x, trim.y, trim.w, trim.h, cw, ch);
+    const k = Math.min(1, PROXY_LONG / Math.max(cw, ch));
+    const proxy = k < 1 ? renderResized(canvas, Math.max(1, Math.round(cw * k)), Math.max(1, Math.round(ch * k))) : canvas;
     return {
-      canvas, proxy, original: { w, h }, trim,
+      canvas, proxy, original: { w, h }, trim, reducedFrom: r < 1 ? { w: trim.w, h: trim.h } : null,
       removed: { left: trim.x, top: trim.y, right: w - trim.x - trim.w, bottom: h - trim.y - trim.h },
       preview: proxy.toDataURL('image/png'),
     };
@@ -274,10 +325,12 @@ function SizeGenerator() {
                 <dl className="sg-facts">
                   <dt>File</dt><dd title={file?.name}>{file?.name}</dd>
                   <dt>Original</dt><dd>{source.original.w} × {source.original.h}px</dd>
-                  <dt>Trimmed to</dt><dd>{source.canvas.width} × {source.canvas.height}px</dd>
+                  <dt>Trimmed to</dt><dd>{source.trim.w} × {source.trim.h}px</dd>
+                  {source.reducedFrom && <><dt>Working at</dt><dd>{source.canvas.width} × {source.canvas.height}px</dd></>}
                   <dt>Removed</dt><dd>L {source.removed.left} · T {source.removed.top} · R {source.removed.right} · B {source.removed.bottom}px</dd>
                 </dl>
                 {trimNote && <p className="sg-warn">{trimNote}</p>}
+                {source.reducedFrom && <p className="sg-hint">This is a very large image, so after trimming it is worked at {WORK_LONG}px on the long side. The files it makes are capped at 6000px anyway.</p>}
               </>
             )}
           </section>

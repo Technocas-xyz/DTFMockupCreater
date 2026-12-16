@@ -171,14 +171,9 @@ export function trimBounds(data, width, height, { alphaMin = 10, colorTol = 36 }
   for (let i = 3; i < data.length; i += 4) {
     if (data[i] < 250) { alphaUsed = true; break; }
   }
-  let isContent;
   const mode = alphaUsed ? 'alpha' : 'color';
-  if (alphaUsed) {
-    isContent = (i) => data[i + 3] >= alphaMin;
-  } else {
-    const r = data[0], g = data[1], b = data[2];
-    isContent = (i) => Math.abs(data[i] - r) + Math.abs(data[i + 1] - g) + Math.abs(data[i + 2] - b) > colorTol;
-  }
+  const ref = [data[0], data[1], data[2]];
+  const isContent = contentTest(data, mode, ref, { alphaMin, colorTol });
   const rowHas = (y) => {
     const base = y * width * 4;
     for (let x = 0; x < width; x += 1) if (isContent(base + x * 4)) return true;
@@ -186,7 +181,7 @@ export function trimBounds(data, width, height, { alphaMin = 10, colorTol = 36 }
   };
   let top = 0;
   while (top < height && !rowHas(top)) top += 1;
-  if (top === height) return { x: 0, y: 0, w: width, h: height, mode: 'none' };
+  if (top === height) return { x: 0, y: 0, w: width, h: height, mode: 'none', ref };
   let bottom = height - 1;
   while (bottom > top && !rowHas(bottom)) bottom -= 1;
   const colHas = (x) => {
@@ -197,7 +192,36 @@ export function trimBounds(data, width, height, { alphaMin = 10, colorTol = 36 }
   while (left < width - 1 && !colHas(left)) left += 1;
   let right = width - 1;
   while (right > left && !colHas(right)) right -= 1;
-  return { x: left, y: top, w: right - left + 1, h: bottom - top + 1, mode };
+  return { x: left, y: top, w: right - left + 1, h: bottom - top + 1, mode, ref };
+}
+
+/** Pixel test used by the trim: is the RGBA pixel at byte offset i part of the garment? */
+export function contentTest(data, mode, ref, { alphaMin = 10, colorTol = 36 } = {}) {
+  if (mode === 'alpha') return (i) => data[i + 3] >= alphaMin;
+  const [r, g, b] = ref;
+  return (i) => Math.abs(data[i] - r) + Math.abs(data[i + 1] - g) + Math.abs(data[i + 2] - b) > colorTol;
+}
+
+/**
+ * Where the garment is inside a strip of pixels, using a trim mode and
+ * reference colour found earlier (on a small copy of a very large image).
+ * Returns inclusive { x0, x1, y0, y1 } in strip coordinates, or null.
+ */
+export function contentExtent(data, width, height, mode, ref, opts) {
+  const has = contentTest(data, mode, ref, opts);
+  let x0 = width; let x1 = -1; let y0 = height; let y1 = -1;
+  for (let y = 0; y < height; y += 1) {
+    const base = y * width * 4;
+    for (let x = 0; x < width; x += 1) {
+      if (has(base + x * 4)) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        y1 = y;
+      }
+    }
+  }
+  return x1 < 0 ? null : { x0, x1, y0, y1 };
 }
 
 // ── Names ────────────────────────────────────────────────────────────────────

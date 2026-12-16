@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   PATTERNS, absoluteSize, customPattern, detectGarment, fileNameForSize, fitLine, groupOf, nameForSize,
-  outputSize, perSize, planSizes, stemOf, suggestBase, trimBounds,
+  outputSize, perSize, planSizes, stemOf, suggestBase, trimBounds, contentExtent,
 } from './sizeVariance';
 
 describe('patterns learned from the reference sizes', () => {
@@ -162,7 +162,7 @@ function image(w, h, bg, rect, px) {
 describe('trim', () => {
   it('cuts a transparent canvas down to the garment', () => {
     const d = image(20, 16, [0, 0, 0, 0], { x: 5, y: 3, w: 8, h: 6 }, [10, 20, 30, 255]);
-    expect(trimBounds(d, 20, 16)).toEqual({ x: 5, y: 3, w: 8, h: 6, mode: 'alpha' });
+    expect(trimBounds(d, 20, 16)).toMatchObject({ x: 5, y: 3, w: 8, h: 6, mode: 'alpha' });
   });
 
   it('ignores a faint shadow in the margin', () => {
@@ -170,28 +170,38 @@ describe('trim', () => {
     d.set([0, 0, 0, 6], (0 * 20 + 0) * 4);                       // alpha 6: below the cut-off
     d.set([0, 0, 0, 40], (15 * 20 + 19) * 4);                    // alpha 40: counts
     // The faint pixel at the top-left is skipped; the one at the bottom-right is real content.
-    expect(trimBounds(d, 20, 16)).toEqual({ x: 5, y: 3, w: 15, h: 13, mode: 'alpha' });
+    expect(trimBounds(d, 20, 16)).toMatchObject({ x: 5, y: 3, w: 15, h: 13, mode: 'alpha' });
   });
 
   it('trims an opaque image by its corner colour', () => {
     const d = image(20, 16, [250, 250, 250, 255], { x: 2, y: 4, w: 10, h: 5 }, [30, 30, 30, 255]);
-    expect(trimBounds(d, 20, 16)).toEqual({ x: 2, y: 4, w: 10, h: 5, mode: 'color' });
+    expect(trimBounds(d, 20, 16)).toMatchObject({ x: 2, y: 4, w: 10, h: 5, mode: 'color' });
   });
 
   it('keeps a one pixel garment', () => {
     const d = image(9, 9, [0, 0, 0, 0], { x: 4, y: 6, w: 1, h: 1 }, [1, 2, 3, 255]);
-    expect(trimBounds(d, 9, 9)).toEqual({ x: 4, y: 6, w: 1, h: 1, mode: 'alpha' });
+    expect(trimBounds(d, 9, 9)).toMatchObject({ x: 4, y: 6, w: 1, h: 1, mode: 'alpha' });
   });
 
   it('leaves an image with nothing to trim alone', () => {
-    expect(trimBounds(image(8, 6, [0, 0, 0, 0]), 8, 6)).toEqual({ x: 0, y: 0, w: 8, h: 6, mode: 'none' });
-    expect(trimBounds(image(8, 6, [90, 90, 90, 255]), 8, 6)).toEqual({ x: 0, y: 0, w: 8, h: 6, mode: 'none' });
+    expect(trimBounds(image(8, 6, [0, 0, 0, 0]), 8, 6)).toMatchObject({ x: 0, y: 0, w: 8, h: 6, mode: 'none' });
+    expect(trimBounds(image(8, 6, [90, 90, 90, 255]), 8, 6)).toMatchObject({ x: 0, y: 0, w: 8, h: 6, mode: 'none' });
   });
 
   it('keeps a garment that already touches every edge', () => {
     const d = image(8, 6, [0, 0, 0, 0], { x: 0, y: 0, w: 8, h: 6 }, [5, 5, 5, 255]);
     d.set([0, 0, 0, 0], 0);                                      // one clear corner so the alpha channel is in use
-    expect(trimBounds(d, 8, 6)).toEqual({ x: 0, y: 0, w: 8, h: 6, mode: 'alpha' });
+    expect(trimBounds(d, 8, 6)).toMatchObject({ x: 0, y: 0, w: 8, h: 6, mode: 'alpha' });
+  });
+
+  it('finds the garment inside an edge strip with a known mode and colour', () => {
+    const d = image(12, 5, [0, 0, 0, 0], { x: 3, y: 1, w: 6, h: 2 }, [9, 9, 9, 255]);
+    expect(contentExtent(d, 12, 5, 'alpha', [0, 0, 0])).toEqual({ x0: 3, x1: 8, y0: 1, y1: 2 });
+    expect(contentExtent(image(4, 4, [0, 0, 0, 0]), 4, 4, 'alpha', [0, 0, 0])).toBeNull();
+    // Colour mode uses the reference colour handed in, not the strip's own corner.
+    const o = image(6, 4, [255, 255, 255, 255], { x: 0, y: 0, w: 2, h: 4 }, [20, 20, 20, 255]);
+    expect(contentExtent(o, 6, 4, 'color', [255, 255, 255])).toEqual({ x0: 0, x1: 1, y0: 0, y1: 3 });
+    expect(trimBounds(o, 6, 4).ref).toEqual([20, 20, 20]);
   });
 });
 
