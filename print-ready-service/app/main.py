@@ -15,7 +15,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
-from . import color, config, restoration, upscale
+from . import color, config, restoration, upscale, zipstream
 from .batch import BatchStore
 from .jobs import JobStore
 from .options import Options
@@ -266,6 +266,32 @@ def get_batch_preview(batch_id: str, idx: int, kind: str):
     if not path:
         raise HTTPException(404, "Preview not found")
     return FileResponse(path, media_type="image/png")
+
+
+@app.get("/batches/{batch_id}/items/{idx}/print/{kind}")
+def get_batch_print(batch_id: str, idx: int, kind: str):
+    _batch_or_404(batch_id)
+    if kind not in ("print", "underbase"):
+        raise HTTPException(404, "File not found")
+    found = batches.print_path(batch_id, idx, kind)
+    if not found:
+        raise HTTPException(404, "This image's print file was not kept. Run it again to make one.")
+    path, name = found
+    return FileResponse(path, media_type="image/png", filename=name)
+
+
+@app.get("/batches/{batch_id}/download.zip")
+def download_batch(batch_id: str):
+    b = _batch_or_404(batch_id)
+    from fastapi.responses import StreamingResponse
+    entries = batches.zip_entries(batch_id)
+    if not entries:
+        raise HTTPException(404, "No print files are kept for this batch yet.")
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", b["name"]).strip("-") or "batch"
+    return StreamingResponse(zipstream.stream(entries), media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{safe}-print-files.zip"',
+        "Content-Length": str(zipstream.total_size(entries)),
+    })
 
 
 @app.get("/batches/{batch_id}/export.csv")

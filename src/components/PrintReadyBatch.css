@@ -124,3 +124,6 @@
 .prb-ic-s { font-weight: 700; margin-right: 5px; }
 
 @media (max-width: 1100px) { .prb-layout { grid-template-columns: 1fr; } .prb-previews { grid-template-columns: 1fr; } }
+
+.prb-dl { display: flex; gap: 4px; margin-top: 4px; }
+.prb-dl .prb-btn-small { padding: 0 8px; height: 22px; font-size: 11px; }

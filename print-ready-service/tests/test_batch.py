@@ -182,6 +182,50 @@ def test_upload_batch(monkeypatch):
     # Originals of finished images are removed; the report and previews stay.
     assert not list((batch_mod.BATCH_DIR / bid / "sources").glob("*.png"))
     assert client.get(f"/batches/{bid}/items/1/after.png").status_code == 200
+
+    # The full-size print files are kept and can be downloaded, alone or as one ZIP.
+    assert b["items"][0]["print_file"]["name"] == "AW-ABC01-0007-FNLA.png"
+    assert b["print_files"]["count"] == 2 and b["print_files"]["bytes"] > 0
+    r = client.get(f"/batches/{bid}/items/0/print/print")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    assert 'filename="AW-ABC01-0007-FNLA.png"' in r.headers["content-disposition"]
+    with Image.open(io.BytesIO(r.content)) as im:
+        assert im.mode == "RGBA" and round(im.info["dpi"][0]) == 300
+        assert abs(im.size[0] / 300 - 10.75) < 0.01            # full size, not a preview
+    assert len(r.content) == b["items"][0]["print_file"]["bytes"]
+    assert client.get(f"/batches/{bid}/items/2/print/print").status_code == 404   # the skipped PSD
+    assert client.get(f"/batches/{bid}/items/0/print/other").status_code == 404
+
+    z = client.get(f"/batches/{bid}/download.zip")
+    assert z.status_code == 200 and z.headers["content-type"] == "application/zip"
+    assert int(z.headers["content-length"]) == len(z.content)
+    assert 'filename="Uploads-print-files.zip"' in z.headers["content-disposition"]
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(z.content)) as zf:
+        assert zf.testzip() is None
+        assert [n for n in zf.namelist() if not n.endswith("-underbase.png")] == ["AW-ABC01-0007-FNLA.png", "second.png"]
+        assert zf.read("AW-ABC01-0007-FNLA.png") == r.content
+    client.delete(f"/batches/{bid}")
+    assert not (batch_mod.BATCH_DIR / bid).exists()          # deleting the batch frees the space
+
+
+def test_print_files_not_kept_when_disk_is_nearly_full(monkeypatch):
+    monkeypatch.setattr(batch_mod, "qa_call", fake_qa)
+    monkeypatch.setattr(batch_mod, "KEEP_MIN_FREE_GB", 1e9)     # no disk is this big
+    qa_headers = {"X-QA-Key": "k", "X-QA-Url": "https://qa.example/api"}
+    bid = client.post("/batches/upload", json={"name": "Full disk", "chunk_size": 5}).json()["id"]
+    client.post(f"/batches/{bid}/files", files={"file": ("one.png", _png(), "image/png")})
+    client.post(f"/batches/{bid}/finish")
+    client.post(f"/batches/{bid}/run", json={}, headers=qa_headers)
+    b = _wait(bid, lambda b: b["status"] != "running")
+    it = b["items"][0]
+    assert it["status"] == "done" and "print_file" not in it
+    assert batch_mod.NOT_KEPT_WARNING in it["warnings"]
+    assert b["print_files"] == {"count": 0, "bytes": 0}
+    assert client.get(f"/batches/{bid}/download.zip").status_code == 404
+    # The job's files are still cleaned up.
+    from app import config
+    assert not list(config.DATA_DIR.glob("*/source.bin"))
     client.delete(f"/batches/{bid}")
 
 
@@ -245,7 +289,7 @@ def test_batch_end_to_end(monkeypatch):
     assert first["QA before score"] == "60" and first["QA after score"] == "100" and first["Score change"] == "40"
     assert first["Resolution (DPI) (after)"].startswith("PASS")
 
-    # Print-ready jobs are cleaned up; the batch keeps only its JSON + previews.
+    # Print-ready jobs are cleaned up; the batch keeps its JSON, previews and print files.
     from app import config
     assert not list(config.DATA_DIR.glob("*/source.bin"))
     assert json.loads((batch_mod.BATCH_DIR / bid / "batch.json").read_text())["status"] == "done"

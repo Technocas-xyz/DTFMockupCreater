@@ -37,6 +37,22 @@ async function api(path, options) {
   return res;
 }
 
+// Print files can be many GB as a ZIP, so they are plain browser downloads
+// (straight to disk, with the browser's own progress) rather than fetch()ed
+// into memory. The session token goes in the URL; the API accepts it there.
+// `check` is a cheap authenticated call made first, so a stale token is
+// refreshed before the browser takes over.
+async function browserDownload(query, check) {
+  await api(check);
+  const base = await detectApiBase();
+  const token = localStorage.getItem('auth_token') || '';
+  const a = document.createElement('a');
+  a.href = `${base}/print-ready.php?${query}&token=${encodeURIComponent(token)}`;
+  a.download = '';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+const fmtBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
+
 function PrintReadyBatch() {
   const [batches, setBatches] = useState([]);
   const [runningId, setRunningId] = useState(null);
@@ -208,6 +224,13 @@ function PrintReadyBatch() {
     } catch (e) { setError(e.message); }
   };
 
+  const downloadAll = async () => {
+    try { await browserDownload(`action=batch_download&id=${batch.id}`, `action=batch_get&id=${batch.id}`); } catch (e) { setError(e.message); }
+  };
+  const downloadOne = async (it, kind = 'print') => {
+    try { await browserDownload(`action=batch_print&id=${batch.id}&idx=${it.idx}&kind=${kind}`, `action=batch_item&id=${batch.id}&idx=${it.idx}`); } catch (e) { setError(e.message); }
+  };
+
   // ── derived ──
   const checkColumns = useMemo(() => {
     const cols = [];
@@ -249,7 +272,7 @@ function PrintReadyBatch() {
       <header className="prb-header">
         <div>
           <h1>Print Ready Batch</h1>
-          <p>Runs Vault artworks through Print Ready (10.75&quot; wide, 300 PPI) with a QA report before and after. Results are saved on the server for review.</p>
+          <p>Runs Vault artworks through Print Ready (10.75&quot; wide, 300 PPI) with a QA report before and after. Results and the full-size print files are saved on the server until the batch is deleted.</p>
         </div>
       </header>
       {error && <div className="prb-banner">{error}<button onClick={() => setError('')}>×</button></div>}
@@ -362,6 +385,10 @@ function PrintReadyBatch() {
                     )}
                     {!isRunning && batch.counts?.failed > 0 && <button className="prb-btn" disabled={busy || otherRunning} onClick={() => run(null, true)}>Retry failed</button>}
                     {isRunning && <button className="prb-btn" onClick={pause}>Pause after current image</button>}
+                    <button className="prb-btn prb-btn-primary" onClick={downloadAll} disabled={!batch.print_files?.count}
+                      title="Every kept print file of this batch, full size, in one ZIP">
+                      Download print files{batch.print_files?.count ? ` (${batch.print_files.count} · ${fmtBytes(batch.print_files.bytes)})` : ''}
+                    </button>
                     <button className="prb-btn" onClick={exportCsv} disabled={!batch.items?.length}>Export CSV</button>
                     <button className="prb-btn prb-btn-danger" onClick={remove} disabled={isRunning}>Delete</button>
                   </div>
@@ -371,6 +398,15 @@ function PrintReadyBatch() {
                 {batch.status === 'uploading' && <p className="prb-note">Files are being uploaded to this batch…</p>}
                 {batch.error && <p className="prb-note prb-note-error">{batch.error}</p>}
                 {batch.note && <p className="prb-note">{batch.note}</p>}
+                {(() => {
+                  const missing = (batch.counts?.done || 0) - (batch.print_files?.count || 0);
+                  return missing > 0 ? (
+                    <p className="prb-note">
+                      {missing} finished image{missing === 1 ? ' has' : 's have'} no print file to download: {missing === 1 ? 'it was' : 'they were'} made before print files were kept, or the server disk was nearly full.
+                      {batch.filters?.source === 'upload' ? ' Upload those artworks again in a new batch to get their files.' : ' Create the batch again to get their files.'}
+                    </p>
+                  ) : null;
+                })()}
 
                 <div className="prb-stats">
                   <Stat label="Total" value={batch.total} />
@@ -435,7 +471,19 @@ function PrintReadyBatch() {
                             {it.status === 'done' && it.seconds && <div className="prb-muted">{fmtDur(it.seconds)}</div>}
                             {it.error && <div className="prb-err" title={it.error}>{it.error}</div>}
                           </td>
-                          <td>{it.output_in ? `${it.output_in[0].toFixed(2)}" × ${it.output_in[1].toFixed(2)}"` : '—'}</td>
+                          <td>
+                            {it.output_in ? `${it.output_in[0].toFixed(2)}" × ${it.output_in[1].toFixed(2)}"` : '—'}
+                            {it.print_file && (
+                              <div className="prb-dl">
+                                <button className="prb-btn prb-btn-small" title={`${it.print_file.name} · ${fmtBytes(it.print_file.bytes)}`}
+                                  onClick={(e) => { e.stopPropagation(); downloadOne(it); }}>PNG</button>
+                                {it.print_file.underbase_bytes && (
+                                  <button className="prb-btn prb-btn-small" title="White underbase"
+                                    onClick={(e) => { e.stopPropagation(); downloadOne(it, 'underbase'); }}>Underbase</button>
+                                )}
+                              </div>
+                            )}
+                          </td>
                           <td><Score qa={it.qa_before} /></td>
                           <td><Score qa={it.qa_after} /></td>
                           {checkColumns.map((c) => {

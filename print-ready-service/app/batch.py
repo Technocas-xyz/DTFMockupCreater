@@ -9,9 +9,13 @@ can be reviewed on the portal at any time:
     /data/batches/<id>/batch.json         list + per-image summary
     /data/batches/<id>/items/<n>.json     full report for image n
     /data/batches/<id>/items/<n>-before.png / -after.png   small previews
+    /data/batches/<id>/items/<n>-print.png    the full-size print file
+    /data/batches/<id>/items/<n>-underbase.png  its white underbase, if made
 
-The full-size print files are not kept (593 × 20–50 MB would fill the disk);
-a single image can always be re-run on the Print Ready page.
+The print files are kept for download (one by one, or the whole batch as a
+ZIP streamed on the fly) until the batch is deleted. They are 20–50 MB each,
+so none are kept once the disk's free space would drop below
+KEEP_MIN_FREE_GB; the image is still reported, with a warning.
 
 Images go through the same one-at-a-time job queue as the Print Ready page, so
 a running batch never doubles the memory use, and interactive jobs still get
@@ -48,6 +52,8 @@ USER_AGENT = "DesignStudio-PrintReady/1.0 (+internal batch)"
 IMAGE_EXT = {"png", "jpg", "jpeg", "webp", "tif", "tiff"}
 PREVIEW_SIDE = 900
 JOB_WAIT_S = 3 * 3600
+KEEP_MIN_FREE_GB = float(os.environ.get("KEEP_MIN_FREE_GB", "5"))
+NOT_KEPT_WARNING = "Print file not kept: the server disk is almost full"
 
 
 def _now():
@@ -201,6 +207,14 @@ def _ext(name):
     return (name or "").rsplit(".", 1)[-1].lower() if "." in (name or "") else ""
 
 
+def print_name(item):
+    """Download name of an image's print file: its original name, as a PNG."""
+    stem = (item.get("file_name") or "").rsplit("/", 1)[-1]
+    stem = stem.rsplit(".", 1)[0] if "." in stem else stem
+    stem = re.sub(r"[^\w.\- ()]+", "_", stem).strip(" ._") or item.get("artwork_code") or f"image-{item['idx'] + 1}"
+    return f"{stem}.png"
+
+
 def _preview(src, dst):
     with Image.open(src) as im:
         im.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.Resampling.LANCZOS)
@@ -269,6 +283,9 @@ class BatchStore:
             out = json.loads(json.dumps(b))
         out["counts"] = self._counts(out)
         out["chunks"] = self._chunks(out)
+        kept = [it["print_file"] for it in out["items"] if it.get("print_file")]
+        out["print_files"] = {"count": len(kept),
+                              "bytes": sum(k["bytes"] + k.get("underbase_bytes", 0) for k in kept)}
         return out
 
     def item(self, bid, idx):
@@ -552,6 +569,7 @@ class BatchStore:
             except Exception as exc:
                 report["qa_after"] = {"error": str(exc)}
             item["qa_after"] = qa_summary(report["qa_after"])
+            self._keep_print(item, item_dir, job_dir, job)
             item["status"] = "done"
             # The report and previews are kept; the uploaded original is not
             # needed any more (failed ones stay, so Retry failed works).
@@ -570,6 +588,63 @@ class BatchStore:
             (item_dir / f"{idx}.json").write_text(json.dumps(report, default=str), encoding="utf-8")
             if job_id:
                 self.jobs.delete(job_id)
+
+    # ── print files ──
+    @staticmethod
+    def _keep_print(item, item_dir, job_dir, job):
+        """Move the job's print file (and underbase) into the batch before the job is deleted."""
+        idx = item["idx"]
+        item.pop("print_file", None)
+        src = job_dir / job["files"]["png"]
+        ub_name = job["files"].get("underbase")
+        ub = job_dir / ub_name if ub_name else None
+        need = src.stat().st_size + (ub.stat().st_size if ub and ub.is_file() else 0)
+        if shutil.disk_usage(item_dir).free - need < KEEP_MIN_FREE_GB * 1e9:
+            item["warnings"] = [*(item.get("warnings") or []), NOT_KEPT_WARNING]
+            return
+        dst = item_dir / f"{idx}-print.png"
+        shutil.move(str(src), dst)
+        info = {"name": print_name(item), "bytes": dst.stat().st_size}
+        if ub and ub.is_file():
+            ub_dst = item_dir / f"{idx}-underbase.png"
+            shutil.move(str(ub), ub_dst)
+            info["underbase_bytes"] = ub_dst.stat().st_size
+        item["print_file"] = info
+
+    def print_path(self, bid, idx, kind="print"):
+        """(path, download name) of a kept print file, or None."""
+        b = self.get(bid)
+        if not b or not 0 <= idx < len(b["items"]):
+            return None
+        return self._kept(bid, b["items"][idx], kind)
+
+    def _kept(self, bid, item, kind):
+        info = item.get("print_file")
+        p = self._dir(bid) / "items" / f"{item['idx']}-{kind}.png"
+        if not info or not p.is_file():
+            return None
+        name = info["name"]
+        return p, (name if kind == "print" else name[:-4] + "-underbase.png")
+
+    def zip_entries(self, bid):
+        """[(name in the ZIP, path)] of every kept print file, names made unique."""
+        b = self.get(bid)
+        if not b:
+            return None
+        out, used = [], set()
+        for item in b["items"]:
+            for kind in ("print", "underbase"):
+                found = self._kept(bid, item, kind)
+                if not found:
+                    continue
+                path, name = found
+                stem, n = name[:-4], 2
+                while name.lower() in used:
+                    name = f"{stem} ({n}).png"
+                    n += 1
+                used.add(name.lower())
+                out.append((name, path))
+        return out
 
     # ── summaries ──
     @staticmethod

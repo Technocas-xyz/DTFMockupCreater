@@ -93,7 +93,8 @@ $token = trim(getenv('PRINT_READY_TOKEN') ?: '');
 $jobId = $_GET['id'] ?? '';
 
 $idActions = ['status', 'file', 'delete', 'qa', 'batch_get', 'batch_run', 'batch_pause', 'batch_delete',
-              'batch_item', 'batch_preview', 'batch_export', 'batch_upload_file', 'batch_upload_done'];
+              'batch_item', 'batch_preview', 'batch_export', 'batch_upload_file', 'batch_upload_done',
+              'batch_print', 'batch_download'];
 if (in_array($action, $idActions, true) && !preg_match('/^[0-9a-f]{32}$/', $jobId)) {
     prFail(400, 'Invalid job id');
 }
@@ -298,6 +299,18 @@ if ($action === 'batch_preview') {
 if ($action === 'batch_export') {
     prStream("$base/batches/$jobId/export.csv", $token, 'print-ready-qa-report.csv', 'attachment');
 }
+// Full-size print files. These are plain browser downloads (the page passes
+// its session token in the URL), so a ZIP of many GB goes straight to disk.
+if ($action === 'batch_print') {
+    $idx = filter_var($_GET['idx'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+    $kind = $_GET['kind'] ?? 'print';
+    if ($idx === false || !in_array($kind, ['print', 'underbase'], true)) prFail(400, 'Invalid file');
+    prStream("$base/batches/$jobId/items/$idx/print/$kind", $token, null, 'attachment', 1800);
+}
+if ($action === 'batch_download') {
+    error_log(sprintf('[print-ready] %s downloaded batch %s', $user['username'] ?? '?', $jobId));
+    prStream("$base/batches/$jobId/download.zip", $token, null, 'attachment', 0);
+}
 
 if ($action === 'file') {
     $name = $_GET['name'] ?? '';
@@ -308,9 +321,11 @@ if ($action === 'file') {
 prFail(400, 'Unknown action');
 
 // Stream straight through: a 22" print at 300 PPI is easily 100 MB, far
-// above what PHP should hold in memory.
-function prStream($url, $token, $name, $disposition) {
-    set_time_limit(600);
+// above what PHP should hold in memory. $name null keeps the service's own
+// file name; $timeout 0 means no limit (a whole batch as one ZIP).
+function prStream($url, $token, $name, $disposition, $timeout = 600) {
+    set_time_limit($timeout);
+    while (ob_get_level() > 0) ob_end_flush();
     $status = 0;
     $upstream = [];
     $started = false;
@@ -319,7 +334,7 @@ function prStream($url, $token, $name, $disposition) {
     curl_setopt_array($curl, [
         CURLOPT_HTTPHEADER => prHeaders($token),
         CURLOPT_CONNECTTIMEOUT => 10,
-        CURLOPT_TIMEOUT => 600,
+        CURLOPT_TIMEOUT => $timeout,
         CURLOPT_HEADERFUNCTION => function ($c, $line) use (&$status, &$upstream) {
             if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) { $status = (int)$m[1]; $upstream = []; }
             $parts = explode(':', $line, 2);
@@ -332,7 +347,11 @@ function prStream($url, $token, $name, $disposition) {
                 $started = true;
                 header('Content-Type: ' . ($upstream['content-type'] ?? 'application/octet-stream'));
                 if (isset($upstream['content-length'])) header('Content-Length: ' . $upstream['content-length']);
-                header('Content-Disposition: ' . $disposition . '; filename="' . $name . '"');
+                if ($name === null && isset($upstream['content-disposition'])) {
+                    header('Content-Disposition: ' . $upstream['content-disposition']);
+                } else {
+                    header('Content-Disposition: ' . $disposition . '; filename="' . ($name ?? 'download') . '"');
+                }
                 header('X-Content-Type-Options: nosniff');
             }
             echo $chunk;
