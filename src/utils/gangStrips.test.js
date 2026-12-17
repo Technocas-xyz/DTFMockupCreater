@@ -85,6 +85,34 @@ describe('layout with strips', () => {
     expect(r.sheets.flatMap((s) => s.items).filter((i) => !i.isStrip)).toHaveLength(4);
   });
 
+  it('repeats a strip at the top of every following sheet when asked to', () => {
+    const arts = Array.from({ length: 7 }, (_, i) => art(i + 1, 21, 30));
+    const once = layoutWithStrips(arts, [strip(1, { after: 0 })], opts());
+    expect(once.totalSheets).toBeGreaterThan(1);
+    expect(once.sheets.slice(1).every((s) => !s.items.some((i) => i.isStrip))).toBe(true);   // default: first sheet only
+
+    const r = layoutWithStrips(arts, [strip(1, { after: 0, repeatNext: true })], opts());
+    expect(r.totalSheets).toBeGreaterThan(1);
+    for (const s of r.sheets) {
+      const top = s.items.reduce((a, b) => (a.y <= b.y ? a : b));
+      expect(top).toMatchObject({ isStrip: true, stripId: 1, y: 0 });                           // strip first on every sheet
+      expect(s.items.filter((i) => i.isStrip)).toHaveLength(1);                                // and only once
+      expect(s.totalHeight).toBeLessThanOrEqual(108 + 1e-9);                                   // still within the max height
+      const art1 = s.items.filter((i) => !i.isStrip);
+      expect(Math.min(...art1.map((i) => i.y))).toBeCloseTo(1.5);                              // one gap below the strip
+    }
+    expect(r.sheets.flatMap((s) => s.items).filter((i) => !i.isStrip)).toHaveLength(7);
+  });
+
+  it('repeats a mid-list strip only at the top of later sheets, keeping its own place too', () => {
+    const arts = Array.from({ length: 6 }, (_, i) => art(i + 1, 21, 30));
+    const r = layoutWithStrips(arts, [strip(2, { after: 2, repeatNext: true, heightInches: 2 })], opts());
+    const first = r.sheets[0];
+    expect(first.items.find((i) => i.isStrip).y).toBeGreaterThan(0);                           // at its place, not the top
+    for (const s of r.sheets.slice(1)) expect(s.items.reduce((a, b) => (a.y <= b.y ? a : b)).isStrip).toBe(true);
+    r.sheets.forEach((s) => expect(s.totalHeight).toBeLessThanOrEqual(108 + 1e-9));
+  });
+
   it('works with strips only, and with no artworks before a strip', () => {
     const r = layoutWithStrips([], [strip(1, { after: 0 })], opts());
     expect(r.totalSheets).toBe(1);

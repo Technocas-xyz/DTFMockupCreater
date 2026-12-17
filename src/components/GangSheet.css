@@ -772,3 +772,5 @@
 .gs-strip-place input[type="number"] { width: 46px; padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; text-align: center; }
 .gs-strip-place button { border: 1px solid var(--border); background: #fff; border-radius: 4px; font-size: 11px; padding: 0 6px; cursor: pointer; }
 .gs-strip-place button:disabled { opacity: .4; cursor: default; }
+.gs-strip-repeat { display: flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 11px; color: var(--text-secondary); cursor: pointer; }
+.gs-strip-repeat input { margin: 0; }

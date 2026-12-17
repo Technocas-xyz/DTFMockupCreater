@@ -598,7 +598,7 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
         id: nextId.current++, filename: file.name, dataUrl: objectUrl, aspect,
         originalWidth: img.naturalWidth, originalHeight: img.naturalHeight,
         widthInches, heightInches: Number((widthInches / aspect).toFixed(2)),
-        after: artworks.length, every: 0,
+        after: artworks.length, every: 0, repeatNext: false,
       }]);
     };
     img.src = objectUrl;
@@ -611,6 +611,7 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
       if (field === 'heightInches') { const h = n || 0; return { ...s, heightInches: h, widthInches: Number((h * s.aspect).toFixed(2)) }; }
       if (field === 'after') return { ...s, after: Math.max(0, Math.min(artworks.length, Math.round(n) || 0)) };
       if (field === 'every') return { ...s, every: Math.max(0, Math.round(n) || 0) };
+      if (field === 'repeatNext') return { ...s, repeatNext: !!value };
       return s;
     }));
   };
@@ -975,6 +976,10 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
               </>
             )}
           </div>
+          <label className="gs-strip-repeat" title="When the layout runs onto more sheets, this strip also goes across the top of each of them">
+            <input type="checkbox" checked={!!s.repeatNext} onChange={(e) => updateStrip(s.id, 'repeatNext', e.target.checked)} />
+            Repeat at top of next sheets
+          </label>
         </div>
         <button className="gs-artwork-delete" onClick={() => removeStrip(s.id)} title="Remove strip">×</button>
       </div>
