@@ -3,6 +3,7 @@ import './GangSheet.css';
 import { detectApiBase } from '../utils/apiConfig';
 import { authFetch, apiError } from '../utils/authFetch';
 import { packSheets } from '../utils/packingStrategies';
+import { layoutWithStrips, stripPositions } from '../utils/gangStrips';
 
 const SHEET_WIDTH_INCHES = 22;
 const MAX_SHEET_HEIGHT = 108;
@@ -43,9 +44,24 @@ function calculateLayout(artworks, sheetWidth, hGap, vGap, margins, tightPack = 
   };
 }
 
+// With no strips this is calculateLayout itself. With strips, each group of
+// artworks between them is packed by calculateLayout and the pieces are
+// stacked in order (utils/gangStrips.js).
+function buildLayout(artworks, strips, sheetWidth, hGap, vGap, margins, tightPack = false) {
+  if (!strips?.length) return calculateLayout(artworks, sheetWidth, hGap, vGap, margins, tightPack);
+  return layoutWithStrips(artworks, strips, {
+    sheetWidth, vGap, margins, maxHeight: MAX_SHEET_HEIGHT,
+    packGroup: (group, inner) => calculateLayout(group, sheetWidth, hGap, vGap, inner, tightPack),
+  });
+}
+
 // ─── COMPONENT ───────────────────────────────────────────────────────────────
 function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
   const [artworks, setArtworks] = useState([]);
+  // Custom strips: { id, filename, dataUrl, aspect, widthInches, heightInches,
+  // after (images before it), every (0, or repeat after every N images) }.
+  const [strips, setStrips] = useState([]);
+  const stripInputRef = useRef(null);
   const [hGap, setHGap] = useState(0.5);
   const [vGap, setVGap] = useState(0.5);
   const [margins, setMargins] = useState({ top: 0, bottom: 0, left: 0, right: 0 });
@@ -208,7 +224,8 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
         const payload = {
           order_id: selectedOrder.id, total_height: totalHeight, total_sheets: layoutData.totalSheets,
           total_quantity: totalItemCount, estimated_price: Math.ceil(totalHeight / 12) * COST_PER_FOOT,
-          settings: { hGap, vGap, margins, arrangement, tightPack, showCutLines, includeHeader, headerTopMargin },
+          settings: { hGap, vGap, margins, arrangement, tightPack, showCutLines, includeHeader, headerTopMargin,
+            strips: strips.map(({ dataUrl, ...s }) => s) },
           artworks: artworks.map(a => ({ orderItemId:a.orderItemId,artworkId:a.artworkId,artworkNo:a.artworkNo,filename:a.filename,widthInches:a.widthInches,heightInches:a.heightInches,repetitions:a.repetitions })),
           layout: {
             sheets: layoutData.sheets.map(sheet => ({
@@ -233,19 +250,19 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
   // Recalculate layout when artworks or settings change
   // Recalculate layout when artworks or settings change (500ms debounce to prevent freezing)
   useEffect(() => {
-    if (artworks.length === 0) {
+    if (artworks.length === 0 && strips.length === 0) {
       setLayoutData({ sheets: [{ items: [], totalHeight: 0 }], totalSheets: 1 });
       return;
     }
     const timer = setTimeout(() => {
       try {
-        const newLayout = calculateLayout(artworks, SHEET_WIDTH_INCHES, hGap, vGap, margins, tightPack);
+        const newLayout = buildLayout(artworks, strips, SHEET_WIDTH_INCHES, hGap, vGap, margins, tightPack);
         setLayoutData(newLayout);
         if (activeSheet >= newLayout.totalSheets) setActiveSheet(0);
       } catch(e) { console.error('Layout calc error:', e); }
     }, 500);
     return () => clearTimeout(timer);
-  }, [artworks, hGap, vGap, margins, tightPack]);
+  }, [artworks, strips, hGap, vGap, margins, tightPack]);
 
   // Draw canvas
   const drawCanvas = useCallback(() => {
@@ -563,6 +580,41 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
   };
 
   const removeArtwork = (id) => { setArtworks((prev) => prev.filter((a) => a.id !== id)); };
+
+  // ── Custom strips ──
+  // A new strip goes after the artworks already in the list and spans the
+  // printable width; its position and size can be changed in its row.
+  const handleStripSelect = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !file.type.includes('png')) return;
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      imageCache.current[objectUrl] = img;
+      const aspect = img.naturalWidth / img.naturalHeight;
+      const widthInches = Number((SHEET_WIDTH_INCHES - margins.left - margins.right).toFixed(2));
+      setStrips((prev) => [...prev, {
+        id: nextId.current++, filename: file.name, dataUrl: objectUrl, aspect,
+        originalWidth: img.naturalWidth, originalHeight: img.naturalHeight,
+        widthInches, heightInches: Number((widthInches / aspect).toFixed(2)),
+        after: artworks.length, every: 0,
+      }]);
+    };
+    img.src = objectUrl;
+  };
+  const updateStrip = (id, field, value) => {
+    setStrips((prev) => prev.map((s) => {
+      if (s.id !== id) return s;
+      const n = parseFloat(value);
+      if (field === 'widthInches') { const w = n || 0; return { ...s, widthInches: w, heightInches: Number((w / s.aspect).toFixed(2)) }; }
+      if (field === 'heightInches') { const h = n || 0; return { ...s, heightInches: h, widthInches: Number((h * s.aspect).toFixed(2)) }; }
+      if (field === 'after') return { ...s, after: Math.max(0, Math.min(artworks.length, Math.round(n) || 0)) };
+      if (field === 'every') return { ...s, every: Math.max(0, Math.round(n) || 0) };
+      return s;
+    }));
+  };
+  const removeStrip = (id) => setStrips((prev) => prev.filter((s) => s.id !== id));
 
   // ─── EXPORT: Render a single sheet to a production-quality canvas ──────────
   const renderSheetCanvas = async (sheetData, sheetIndex) => {
@@ -883,6 +935,52 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
     (SHEET_WIDTH_INCHES * totalHeight)) * 100
   ).toFixed(1) : 0;
 
+  // Strips at one place in the list (repeating strips are listed at the top).
+  const stripsAt = (index) => strips.filter((s) => !(s.every > 0) && stripPositions(s, artworks.length)[0] === index);
+  const renderStrip = (s) => {
+    const repeat = s.every > 0;
+    const at = stripPositions(s, artworks.length)[0];
+    return (
+      <div key={`strip-${s.id}`} className="gs-strip-item">
+        <img src={s.dataUrl} alt={s.filename} className="gs-strip-thumb" />
+        <div className="gs-artwork-info">
+          <div className="gs-artwork-name" title={s.filename}><span className="gs-strip-tag">Strip</span> {s.filename}</div>
+          <div className="gs-artwork-controls">
+            <div className="gs-input-group">
+              <label>W</label>
+              <input type="number" step="0.1" min="0.5" max={SHEET_WIDTH_INCHES} value={s.widthInches}
+                onChange={(e) => updateStrip(s.id, 'widthInches', e.target.value)} />
+              <span>"</span>
+            </div>
+            <div className="gs-input-group">
+              <label>H</label>
+              <input type="number" step="0.1" min="0.1" max="108" value={s.heightInches}
+                onChange={(e) => updateStrip(s.id, 'heightInches', e.target.value)} />
+              <span>"</span>
+            </div>
+          </div>
+          <div className="gs-strip-place">
+            <select value={repeat ? 'every' : 'after'}
+              onChange={(e) => updateStrip(s.id, 'every', e.target.value === 'every' ? Math.max(1, s.after || 5) : 0)}>
+              <option value="after">After image</option>
+              <option value="every">After every</option>
+            </select>
+            <input type="number" min={repeat ? 1 : 0} max={Math.max(artworks.length, 1)} value={repeat ? s.every : at}
+              onChange={(e) => updateStrip(s.id, repeat ? 'every' : 'after', e.target.value)} />
+            <span>{repeat ? 'images' : `of ${artworks.length}`}</span>
+            {!repeat && (
+              <>
+                <button onClick={() => updateStrip(s.id, 'after', at - 1)} disabled={at <= 0} title="Move up one image">↑</button>
+                <button onClick={() => updateStrip(s.id, 'after', at + 1)} disabled={at >= artworks.length} title="Move down one image">↓</button>
+              </>
+            )}
+          </div>
+        </div>
+        <button className="gs-artwork-delete" onClick={() => removeStrip(s.id)} title="Remove strip">×</button>
+      </div>
+    );
+  };
+
   return (
     <div className="gang-sheet">
       <div className="gang-sheet-header">
@@ -929,9 +1027,16 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
           </div>
           <input ref={fileInputRef} type="file" accept=".png,image/png" multiple
             style={{ display: 'none' }} onChange={handleFileSelect} />
+          <button className="gs-btn-add gs-btn-strip" onClick={() => stripInputRef.current?.click()}
+            title="Upload a strip image that goes across the roll after the artworks you choose">
+            + Add Strip
+          </button>
+          <input ref={stripInputRef} type="file" accept=".png,image/png"
+            style={{ display: 'none' }} onChange={handleStripSelect} />
 
           <div className="gs-artwork-list">
-            {artworks.length === 0 && (
+            {strips.filter((s) => s.every > 0).map(renderStrip)}
+            {artworks.length === 0 && strips.length === 0 && (
               <div className="gs-empty-state">
                 <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
                   <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -942,8 +1047,10 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
                 <p>No artworks added yet.<br />Click "Add Artwork" to begin.</p>
               </div>
             )}
-            {artworks.map((art) => (
-              <div key={art.id} className="gs-artwork-item">
+            {artworks.map((art, artIndex) => (
+              <React.Fragment key={art.id}>
+              {stripsAt(artIndex).map(renderStrip)}
+              <div className="gs-artwork-item">
                 <img src={art.dataUrl} alt={art.filename} className="gs-artwork-thumb" />
                 <div className="gs-artwork-info">
                   <div className="gs-artwork-name" title={art.filename}>{art.filename}</div>
@@ -976,11 +1083,14 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
                 <button className="gs-artwork-delete" onClick={() => removeArtwork(art.id)}
                   title="Remove artwork">×</button>
               </div>
+              </React.Fragment>
             ))}
+            {stripsAt(artworks.length).map(renderStrip)}
           </div>
           {artworks.length > 0 && (
             <div className="gs-total-count">
               {artworks.length} artwork{artworks.length !== 1 ? 's' : ''} · {totalItemCount} total item{totalItemCount !== 1 ? 's' : ''}
+              {strips.length > 0 && ` · ${strips.length} strip${strips.length !== 1 ? 's' : ''}`}
             </div>
           )}
         </div>
@@ -1181,7 +1291,7 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
           )}
 
           <button className="gs-btn-recalc" onClick={() => {
-            const newLayout = calculateLayout(artworks, SHEET_WIDTH_INCHES, hGap, vGap, margins, tightPack);
+            const newLayout = buildLayout(artworks, strips, SHEET_WIDTH_INCHES, hGap, vGap, margins, tightPack);
             setLayoutData(newLayout);
           }}>
             ↻ Recalculate Layout
@@ -1190,9 +1300,9 @@ function GangSheet({ sharedArtwork, incomingBatch, onRegisterExport }) {
             if (artworks.length === 0) return;
             const prevHeight = totalHeight;
             // Run optimization with rotation enabled for maximum packing
-            const optimized = calculateLayout(artworks, SHEET_WIDTH_INCHES, hGap, vGap, margins, true);
+            const optimized = buildLayout(artworks, strips, SHEET_WIDTH_INCHES, hGap, vGap, margins, true);
             // Also try without rotation
-            const noRot = calculateLayout(artworks, SHEET_WIDTH_INCHES, hGap, vGap, margins, false);
+            const noRot = buildLayout(artworks, strips, SHEET_WIDTH_INCHES, hGap, vGap, margins, false);
             const optH = optimized.sheets.reduce((s, sh) => s + sh.totalHeight, 0);
             const noRotH = noRot.sheets.reduce((s, sh) => s + sh.totalHeight, 0);
             const best = optH <= noRotH ? optimized : noRot;
