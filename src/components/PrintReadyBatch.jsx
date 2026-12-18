@@ -51,7 +51,7 @@ async function browserDownload(query, check) {
   a.download = '';
   document.body.appendChild(a); a.click(); a.remove();
 }
-const fmtBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
+const fmtBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e7 ? `${Math.round(n / 1048576)} MB` : `${(n / 1048576).toFixed(1)} MB`);
 
 function PrintReadyBatch() {
   const [batches, setBatches] = useState([]);
@@ -61,7 +61,11 @@ function PrintReadyBatch() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [stats, setStats] = useState(null);
-  const [form, setForm] = useState({ name: '', category: '', status: '', search: '', chunk_size: 25 });
+  const [form, setForm] = useState({ name: '', category: '', status: '', search: '', chunk_size: 25, output_type: 'dtf', max_file_mb: 10 });
+  const printType = () => ({
+    output_type: form.output_type,
+    max_file_mb: Math.min(500, Math.max(1, Number(form.max_file_mb) || 10)),
+  });
   const [statusFilter, setStatusFilter] = useState('');
   const [chunkFilter, setChunkFilter] = useState('');
   const [detailIdx, setDetailIdx] = useState(null);
@@ -136,7 +140,7 @@ function PrintReadyBatch() {
     try {
       const data = await (await api('action=batch_create', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, chunk_size: Number(form.chunk_size) || 25 }),
+        body: JSON.stringify({ ...form, chunk_size: Number(form.chunk_size) || 25, ...printType() }),
       })).json();
       await loadList();
       setSelectedId(data.id);
@@ -160,7 +164,7 @@ function PrintReadyBatch() {
     try {
       const created = await (await api('action=batch_upload_create', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: form.name, chunk_size: Number(form.chunk_size) || 25 }),
+        body: JSON.stringify({ name: form.name, chunk_size: Number(form.chunk_size) || 25, ...printType() }),
       })).json();
       setSelectedId(created.id);
       for (let i = 0; i < files.length; i += 1) {
@@ -286,6 +290,22 @@ function PrintReadyBatch() {
               <button className={mode === 'vault' ? 'active' : ''} onClick={() => setMode('vault')}>From Vault</button>
             </div>
             <label>Name<input value={form.name} placeholder={mode === 'upload' ? 'e.g. Client finals — check' : 'e.g. All finals — December'} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+            <div className="prb-type-field">
+              <span>Print type</span>
+              <div className="prb-mode prb-type">
+                {[['dtf', 'DTF'], ['dtg', 'DTG']].map(([v, label]) => (
+                  <button key={v} className={form.output_type === v ? 'active' : ''} onClick={() => setForm({ ...form, output_type: v })}>{label}</button>
+                ))}
+              </div>
+            </div>
+            {form.output_type === 'dtg' && (
+              <label>Max file size (MB)<input type="number" min="1" max="500" step="1" value={form.max_file_mb} onChange={(e) => setForm({ ...form, max_file_mb: e.target.value })} /></label>
+            )}
+            <p className="prb-hint">
+              {form.output_type === 'dtg'
+                ? 'Same processing as DTF. A file over the limit is re-saved with maximum lossless compression, then as 8-bit (256 colours + transparency) if still too big. Pixel size and PPI do not change.'
+                : 'Full-quality PNG, exactly as before.'}
+            </p>
             {mode === 'upload' && (
               <>
                 <div className={`prb-drop ${dragging ? 'dragging' : ''}`}
@@ -353,7 +373,7 @@ function PrintReadyBatch() {
               const finished = (c.done || 0) + (c.failed || 0) + (c.skipped || 0);
               return (
                 <button key={b.id} className={`prb-list-item ${selectedId === b.id ? 'active' : ''}`} onClick={() => { setSelectedId(b.id); setDetailIdx(null); }}>
-                  <span className="prb-list-name">{b.name}</span>
+                  <span className="prb-list-name">{b.output_type === 'dtg' && <span className="prb-type-tag">DTG</span>}{b.name}</span>
                   <span className={`prb-pill prb-pill-${b.status}`}>{b.status}</span>
                   <span className="prb-list-meta">{finished}/{b.total} · {fmtDate(b.created)}</span>
                   <span className="prb-bar"><span style={{ width: `${b.total ? (finished / b.total) * 100 : 0}%` }} /></span>
@@ -375,6 +395,7 @@ function PrintReadyBatch() {
                       Created {fmtDate(batch.created)} · {batch.filters?.source === 'upload' ? 'Uploaded files' : categoryLabel(batch.filters?.category)}
                       {batch.filters?.status ? ` · ${STATUSES.find((s) => s.value === batch.filters.status)?.label || batch.filters.status}` : ''}
                       {batch.filters?.search ? ` · “${batch.filters.search}”` : ''} · {batch.chunk_size} per batch
+                      {' · '}{batch.options?.output_type === 'dtg' ? `DTG (files under ${batch.options.max_file_mb} MB)` : 'DTF'}
                     </p>
                   </div>
                   <div className="prb-actions">
@@ -473,6 +494,11 @@ function PrintReadyBatch() {
                           </td>
                           <td>
                             {it.output_in ? `${it.output_in[0].toFixed(2)}" × ${it.output_in[1].toFixed(2)}"` : '—'}
+                            {it.file_bytes && (
+                              <div className="prb-muted" title={it.size_method === '8-bit' ? 'Saved as 8-bit (256 colours + transparency) to meet the DTG limit' : it.size_method === 'lossless' ? 'Maximum lossless compression to meet the DTG limit' : ''}>
+                                {fmtBytes(it.file_bytes)}{it.size_method === '8-bit' ? ' · 8-bit' : it.size_method === 'lossless' ? ' · lossless' : ''}
+                              </div>
+                            )}
                             {it.print_file && (
                               <div className="prb-dl">
                                 <button className="prb-btn prb-btn-small" title={`${it.print_file.name} · ${fmtBytes(it.print_file.bytes)}`}

@@ -17,6 +17,9 @@
 .pr-card input[type="number"], .pr-card select { height: 30px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; background: #fff; color: #0f172a; }
 .pr-card input:disabled { background: #f8fafc; color: #94a3b8; }
 .pr-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pr-type { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: #f1f5f9; border-radius: 8px; padding: 3px; }
+.pr-type button { border: none; background: none; padding: 7px 0; border-radius: 6px; font-size: 13px; font-weight: 700; color: #475569; cursor: pointer; }
+.pr-type button.active { background: #0f172a; color: #fff; }
 .pr-hint { margin: 0; font-size: 11px; color: #64748b; line-height: 1.45; }
 .pr-muted { color: #64748b; font-size: 12px; margin: 4px 0 0; }
 

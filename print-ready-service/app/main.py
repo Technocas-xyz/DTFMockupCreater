@@ -148,6 +148,15 @@ def _batch_or_404(batch_id):
     return b
 
 
+def _batch_print_options(body):
+    """A batch's print type: DTF (default) or DTG with its file-size limit."""
+    picked = {k: body[k] for k in ("output_type", "max_file_mb") if body.get(k) not in (None, "")}
+    try:
+        return Options(**picked)
+    except ValidationError as exc:
+        raise HTTPException(422, f"Invalid print type: {exc.errors()[0].get('msg')}")
+
+
 @app.get("/batches")
 def list_batches():
     return {"batches": batches.list(), "running": batches.running}
@@ -163,7 +172,7 @@ async def create_batch(request: Request):
     if not 1 <= chunk <= 200:
         raise HTTPException(422, "chunk_size must be between 1 and 200")
     filters = {k: str(body[k])[:200] for k in FILTER_KEYS if body.get(k)}
-    b = batches.create(body.get("name"), filters, chunk)
+    b = batches.create(body.get("name"), filters, chunk, _batch_print_options(body))
     return {"id": b["id"], "status": b["status"]}
 
 
@@ -176,7 +185,7 @@ async def create_upload_batch(request: Request):
         raise HTTPException(422, "chunk_size must be a number")
     if not 1 <= chunk <= 200:
         raise HTTPException(422, "chunk_size must be between 1 and 200")
-    b = batches.create_upload(body.get("name"), chunk)
+    b = batches.create_upload(body.get("name"), chunk, _batch_print_options(body))
     return {"id": b["id"], "status": b["status"]}
 
 

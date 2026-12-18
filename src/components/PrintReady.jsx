@@ -48,6 +48,14 @@ const DEFAULT_SETTINGS = {
   min_line_mm: 0.5,
   min_dot_mm: 0.5,
   export_tiff: false,
+  output_type: 'dtf',
+  max_file_mb: 10,
+};
+
+const SIZE_METHOD = {
+  none: 'already under the limit, kept as it is',
+  lossless: 'maximum lossless compression (pixels unchanged)',
+  '8-bit': 'saved as 8-bit (256 colours + transparency), like Photoshop "Smaller File (8-bit)"',
 };
 
 const STATUS_ICON = { pending: '○', running: '◐', done: '✓', warn: '!', skipped: '–', failed: '✕' };
@@ -281,6 +289,7 @@ function PrintReady({ sharedArtwork, currentArtwork, onArtworkChange, onSendToMo
       }
       options.min_line_mm = options.min_line_mm || 0.5;
       options.min_dot_mm = options.min_dot_mm || 0.5;
+      options.max_file_mb = Math.min(500, Math.max(1, Number(options.max_file_mb) || 10));
 
       const form = new FormData();
       form.append('file', source.file, source.file.name);
@@ -389,6 +398,21 @@ function PrintReady({ sharedArtwork, currentArtwork, onArtworkChange, onSendToMo
                 <dt>Size</dt><dd>{mb(source.file.size)}</dd>
               </dl>
             )}
+          </section>
+
+          <section className="pr-card">
+            <h3>Print type</h3>
+            <div className="pr-type">
+              {[['dtf', 'DTF'], ['dtg', 'DTG']].map(([v, label]) => (
+                <button key={v} className={settings.output_type === v ? 'active' : ''} onClick={() => set('output_type', v)}>{label}</button>
+              ))}
+            </div>
+            {settings.output_type === 'dtg' ? (
+              <>
+                <NumberField label="Max file size (MB)" value={settings.max_file_mb} step={1} min={1} max={500} onChange={(v) => set('max_file_mb', v)} />
+                <p className="pr-hint">Same processing as DTF. If the PNG is larger than this, it is re-saved with maximum lossless compression, then as 8-bit (256 colours + transparency) if still too big. Pixel size and PPI do not change.</p>
+              </>
+            ) : <p className="pr-hint">Full-quality PNG, exactly as before.</p>}
           </section>
 
           <section className="pr-card">
@@ -545,7 +569,12 @@ function PrintReady({ sharedArtwork, currentArtwork, onArtworkChange, onSendToMo
               <strong>{result.output.valid ? '✓ Validated' : '✕ Validation failed'}</strong>
               <span>{result.output.width_px} × {result.output.height_px}px</span>
               <span>{fmt(result.output.width_in)}" × {fmt(result.output.height_in)}" at {fmt(result.output.ppi, 1)} PPI</span>
-              <span>RGBA PNG · sRGB · alpha preserved</span>
+              <span>{result.output.file_size?.method === '8-bit' ? '8-bit PNG · sRGB · transparency kept' : 'RGBA PNG · sRGB · alpha preserved'}</span>
+              {result.output.output_type === 'dtg' && result.output.file_size && (
+                <span className={result.output.file_size.under_limit ? '' : 'pr-dtf pr-dtf-warn'}>
+                  DTG · {mb(result.output.file_size.final_bytes)} (limit {fmt(result.output.file_size.limit_mb)} MB)
+                </span>
+              )}
               <span className={`pr-dtf pr-dtf-${result.dtf_status}`}>DTF checks: {result.dtf_status}</span>
             </div>
           )}
@@ -794,6 +823,15 @@ function StepReport({ id, report: r }) {
               <b>{kind.toUpperCase()}</b> {r.files?.[kind]}<br />
               {v.width_px} × {v.height_px}px · {v.mode} · {fmt(v.ppi?.[0], 1)} PPI · {mb(v.bytes)}
               {!v.valid && <> · failed: {Object.entries(v.checks).filter(([, ok]) => !ok).map(([k]) => k).join(', ')}</>}
+              {v.size_reduction && (
+                <>
+                  <br />DTG limit {fmt(v.size_reduction.limit_mb)} MB: {mb(v.size_reduction.original_bytes)} → {mb(v.size_reduction.final_bytes)}, {SIZE_METHOD[v.size_reduction.method] || v.size_reduction.method}
+                  {!v.size_reduction.under_limit && <> · <b>still above the limit</b></>}
+                </>
+              )}
+              {v.difference && (
+                <><br />Difference from the full file: colour {fmt(v.difference.colour_mean)} / 255 on average{v.difference.psnr_db ? ` (PSNR ${fmt(v.difference.psnr_db, 1)} dB)` : ''}, transparency {fmt(v.difference.alpha_mean)} / 255</>
+              )}
             </div>
           </li>
         ))}

@@ -47,6 +47,10 @@ class Options(BaseModel):
 
     # 8. Export
     export_tiff: bool = False
+    # DTF: the PNG as it is. DTG: the same file, brought under max_file_mb
+    # (lossless first, then 8-bit palette), same pixels and PPI.
+    output_type: Literal["dtf", "dtg"] = "dtf"
+    max_file_mb: float = Field(10, ge=1, le=500)
 
     @field_validator("printer_profile")
     @classmethod

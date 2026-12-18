@@ -187,7 +187,10 @@ def run(job_dir, src_path, opts, filename, report):
         report.file("preview_detail", "preview-detail.png")
 
     valid = all(v["valid"] for v in validation.values())
+    size_report = validation["png"].get("size_reduction")
     final = {
+        "output_type": opts.output_type,
+        "file_size": size_report,
         "files": files,
         "validation": validation,
         "valid": valid,
@@ -195,7 +198,9 @@ def run(job_dir, src_path, opts, filename, report):
         "width_in": round(tw / out_ppi, 3), "height_in": round(th / out_ppi, 3),
         "ppi": out_ppi,
         "color_profile": "sRGB IEC61966-2.1",
-        "alpha": "8-bit straight (unassociated) alpha preserved",
+        "alpha": ("8-bit palette PNG with transparency (DTG file-size limit)"
+                  if size_report and size_report.get("method") == "8-bit"
+                  else "8-bit straight (unassociated) alpha preserved"),
     }
     report.step("export", "done" if valid else "failed", final)
     if not valid:
@@ -203,6 +208,9 @@ def run(job_dir, src_path, opts, filename, report):
 
     warnings = list(insp["warnings"]) + list(plan["warnings"])
     warnings += [c["message"] for c in dtf_report["checks"] if c["status"] != "pass"]
+    if size_report and not size_report["under_limit"]:
+        warnings.append(f"DTG file is {size_report['final_bytes'] / 1048576:.1f} MB even as 8-bit, above the "
+                        f"{size_report['limit_mb']:g} MB limit. Reduce the print size or resolution.")
     return {
         "output": final,
         "warnings": warnings,

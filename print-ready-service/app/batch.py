@@ -207,6 +207,13 @@ def _ext(name):
     return (name or "").rsplit(".", 1)[-1].lower() if "." in (name or "") else ""
 
 
+def batch_options(b):
+    """The Print Ready options a batch runs with: the standard settings, plus
+    its print type. Batches made before print types existed are DTF."""
+    saved = b.get("options") or {}
+    return Options(**{k: saved[k] for k in ("output_type", "max_file_mb") if k in saved})
+
+
 def print_name(item):
     """Download name of an image's print file: its original name, as a PNG."""
     stem = (item.get("file_name") or "").rsplit("/", 1)[-1]
@@ -272,6 +279,7 @@ class BatchStore:
             out = []
             for b in sorted(self.batches.values(), key=lambda x: x["created"], reverse=True):
                 out.append({k: b.get(k) for k in ("id", "name", "created", "status", "total", "chunk_size", "filters", "note", "error")}
+                           | {"output_type": (b.get("options") or {}).get("output_type", "dtf")}
                            | {"counts": self._counts(b)})
             return out
 
@@ -301,7 +309,7 @@ class BatchStore:
         p = self._dir(bid) / "items" / f"{idx}-{kind}.png"
         return p if p.is_file() else None
 
-    def create(self, name, filters, chunk_size):
+    def create(self, name, filters, chunk_size, options=None):
         bid = uuid.uuid4().hex
         self._dir(bid).mkdir(parents=True)
         (self._dir(bid) / "items").mkdir()
@@ -309,7 +317,7 @@ class BatchStore:
             "id": bid, "name": (name or "").strip()[:120] or time.strftime("Batch %Y-%m-%d %H:%M"),
             "created": _now(), "status": "listing", "filters": filters or {},
             "chunk_size": int(chunk_size), "total": 0, "items": [], "note": None, "error": None,
-            "options": Options().model_dump(),
+            "options": (options or Options()).model_dump(),
         }
         with self.lock:
             self.batches[bid] = batch
@@ -345,7 +353,7 @@ class BatchStore:
         self._save(batch)
 
     # ── batches from uploaded files (no Vault download) ──
-    def create_upload(self, name, chunk_size):
+    def create_upload(self, name, chunk_size, options=None):
         bid = uuid.uuid4().hex
         for sub in ("items", "sources"):
             (self._dir(bid) / sub).mkdir(parents=True, exist_ok=True)
@@ -353,7 +361,7 @@ class BatchStore:
             "id": bid, "name": (name or "").strip()[:120] or time.strftime("Upload %Y-%m-%d %H:%M"),
             "created": _now(), "status": "uploading", "filters": {"source": "upload"},
             "chunk_size": int(chunk_size), "total": 0, "items": [], "note": None, "error": None,
-            "options": Options().model_dump(),
+            "options": (options or Options()).model_dump(),
         }
         with self.lock:
             self.batches[bid] = batch
@@ -518,7 +526,7 @@ class BatchStore:
             src = job_dir / "source.bin"
             src.write_bytes(data)
             del data
-            job = self.jobs.create(src, item["file_name"] or "artwork.png", Options())
+            job = self.jobs.create(src, item["file_name"] or "artwork.png", batch_options(b))
             job_id = job["id"]
             deadline = time.time() + JOB_WAIT_S
             shown, last_save = None, 0.0
@@ -559,6 +567,9 @@ class BatchStore:
                 output_in=[out["width_in"], out["height_in"]], ppi=out["ppi"],
                 trimmed=bool(sz.get("trim")), upscale=up.get("engine"),
                 dtf_status=job["result"]["dtf_status"], warnings=job["result"].get("warnings", []),
+                output_type=out.get("output_type", "dtf"),
+                file_bytes=(out.get("validation") or {}).get("png", {}).get("bytes"),
+                size_method=(out.get("file_size") or {}).get("method"),
             )
 
             # QA of the print-ready file
@@ -690,7 +701,7 @@ class BatchStore:
         buf = io.StringIO()
         w = csv.writer(buf)
         head = ["#", "Artwork ID", "File", "Customer", "Type", "Status", "Error", "Source px", "Output px",
-                "Output inches", "PPI", "Upscale", "DTF checks", "Seconds",
+                "Output inches", "PPI", "Print type", "File MB", "File size step", "Upscale", "DTF checks", "Seconds",
                 "QA before score", "QA before band", "QA after score", "QA after band", "Score change"]
         for cid in check_ids:
             head += [f"{labels[cid]} (before)", f"{labels[cid]} (after)"]
@@ -707,6 +718,9 @@ class BatchStore:
                    it.get("lifecycle") or "", it["status"], it.get("error") or qb.get("error") or qa.get("error") or "",
                    "x".join(map(str, it.get("source_px") or [])), "x".join(map(str, it.get("output_px") or [])),
                    " x ".join(f"{v:.2f}" for v in it.get("output_in") or []), it.get("ppi") or "",
+                   (it.get("output_type") or "").upper(),
+                   f"{it['file_bytes'] / 1048576:.2f}" if it.get("file_bytes") else "",
+                   {"none": "kept", "lossless": "lossless", "8-bit": "8-bit palette"}.get(it.get("size_method") or "", ""),
                    it.get("upscale") or "", it.get("dtf_status") or "", it.get("seconds") or "",
                    sb if sb is not None else "", qb.get("band") or "", sa if sa is not None else "", qa.get("band") or "",
                    (sa - sb) if (sa is not None and sb is not None) else ""]

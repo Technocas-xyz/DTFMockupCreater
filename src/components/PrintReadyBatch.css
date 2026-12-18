@@ -127,3 +127,6 @@
 
 .prb-dl { display: flex; gap: 4px; margin-top: 4px; }
 .prb-dl .prb-btn-small { padding: 0 8px; height: 22px; font-size: 11px; }
+.prb-type-field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: #475569; }
+.prb-type button { font-weight: 700; }
+.prb-type-tag { display: inline-block; margin-right: 5px; padding: 0 5px; border-radius: 6px; background: #7c3aed; color: #fff; font-size: 10px; font-weight: 700; vertical-align: 1px; }

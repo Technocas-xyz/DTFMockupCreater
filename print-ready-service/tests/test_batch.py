@@ -209,6 +209,39 @@ def test_upload_batch(monkeypatch):
     assert not (batch_mod.BATCH_DIR / bid).exists()          # deleting the batch frees the space
 
 
+def test_dtg_batch_runs_every_image_as_dtg(monkeypatch):
+    monkeypatch.setattr(batch_mod, "qa_call", fake_qa)
+    qa_headers = {"X-QA-Key": "k", "X-QA-Url": "https://qa.example/api"}
+    assert client.post("/batches/upload", json={"name": "x", "output_type": "screen"}).status_code == 422
+    assert client.post("/batches/upload", json={"name": "x", "output_type": "dtg", "max_file_mb": 0}).status_code == 422
+
+    bid = client.post("/batches/upload", json={"name": "DTG run", "chunk_size": 5, "output_type": "dtg", "max_file_mb": 7}).json()["id"]
+    client.post(f"/batches/{bid}/files", files={"file": ("one.png", _png(), "image/png")})
+    client.post(f"/batches/{bid}/finish")
+    b = client.get(f"/batches/{bid}").json()
+    assert b["options"]["output_type"] == "dtg" and b["options"]["max_file_mb"] == 7
+    assert [x for x in client.get("/batches").json()["batches"] if x["id"] == bid][0]["output_type"] == "dtg"
+
+    seen = []
+    orig = main.store.create
+    monkeypatch.setattr(main.store, "create", lambda src, name, opts: seen.append(opts) or orig(src, name, opts))
+    client.post(f"/batches/{bid}/run", json={}, headers=qa_headers)
+    b = _wait(bid, lambda b: b["status"] != "running")
+    it = b["items"][0]
+    assert it["status"] == "done", it.get("error")
+    assert seen and seen[0].output_type == "dtg" and seen[0].max_file_mb == 7
+    assert seen[0].target_width_in is None and seen[0].upscale == "auto"        # otherwise the standard settings
+    assert it["output_type"] == "dtg" and it["size_method"] == "none" and it["file_bytes"] > 0
+    rows = list(csv.reader(io.StringIO(client.get(f"/batches/{bid}/export.csv").text)))
+    row = dict(zip(rows[0], rows[1]))
+    assert row["Print type"] == "DTG" and row["File size step"] == "kept" and float(row["File MB"]) > 0
+
+    # A batch made before print types existed runs as DTF.
+    assert batch_mod.batch_options({"options": {"ppi": 300}}).output_type == "dtf"
+    assert batch_mod.batch_options({}).output_type == "dtf"
+    client.delete(f"/batches/{bid}")
+
+
 def test_print_files_not_kept_when_disk_is_nearly_full(monkeypatch):
     monkeypatch.setattr(batch_mod, "qa_call", fake_qa)
     monkeypatch.setattr(batch_mod, "KEEP_MIN_FREE_GB", 1e9)     # no disk is this big
