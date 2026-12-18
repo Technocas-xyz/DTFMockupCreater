@@ -75,4 +75,12 @@
 .sg-result-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sg-result-text span { color: #64748b; font-size: 11px; }
 
+.sg-chart-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.sg-chart-list li { display: flex; flex-direction: column; padding: 5px 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; }
+.sg-chart-list span { color: #64748b; font-size: 11px; }
+.sg-chart-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.sg-chart-actions .sg-btn { height: 28px; padding: 0 10px; font-size: 11px; }
+details.sg-warn summary { cursor: pointer; font-weight: 600; }
+details.sg-warn ul { margin: 4px 0 0; padding-left: 16px; }
+
 @media (max-width: 1000px) { .sg-layout { grid-template-columns: 1fr; } }

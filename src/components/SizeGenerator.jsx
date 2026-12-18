@@ -3,8 +3,19 @@ import './SizeGenerator.css';
 import {
   PATTERNS, SIZE_GROUPS, customPattern, detectGarment, fileNameForSize, outputSize, perSize,
   planSizes, round2, stemOf, suggestBase, trimBounds, contentExtent,
+  CHART_COLUMNS, chartFromRows, sampleChartRows,
 } from '../utils/sizeVariance';
 import { zipParts } from '../utils/zip';
+import { readCsv, readXlsx, writeXlsx } from '../utils/xlsx';
+
+// An uploaded size chart is kept in this browser until it is removed.
+const CHART_KEY = 'sizegen.sizeChart.v1';
+function loadChart() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CHART_KEY) || 'null');
+    return c && c.patterns && c.garments ? c : null;
+  } catch { return null; }
+}
 
 // ── Size Generator ──────────────────────────────────────────────────────────
 // One garment image in, the other sizes out. Everything happens in the browser:
@@ -176,7 +187,38 @@ function SizeGenerator() {
   const [results, setResults] = useState([]);
   const [progress, setProgress] = useState(null);
   const [zipping, setZipping] = useState(false);
+  const [chart, setChart] = useState(loadChart);          // { fileName, loaded, patterns, garments, problems } | null
+  const [chartError, setChartError] = useState('');
   const inputRef = useRef(null);
+  const chartInputRef = useRef(null);
+
+  // Built-in patterns, with the uploaded chart's garments laid over them.
+  const allPatterns = useMemo(() => ({ ...PATTERNS, ...(chart?.patterns || {}) }), [chart]);
+  useEffect(() => { if (type !== 'custom' && !allPatterns[type]) setType('tshirt'); }, [allPatterns, type]);
+
+  const openChart = async (f) => {
+    if (!f) return;
+    setChartError('');
+    try {
+      const name = f.name || 'size chart';
+      let rows;
+      if (/\.csv$/i.test(name) || f.type === 'text/csv') rows = readCsv(await f.text());
+      else if (/\.xls$/i.test(name)) throw new Error('Old .xls files cannot be read. In Excel use File → Save As → "Excel Workbook (.xlsx)", or CSV.');
+      else rows = await readXlsx(new Uint8Array(await f.arrayBuffer()));
+      const parsed = chartFromRows(rows, name);
+      const next = { fileName: name, loaded: Date.now(), ...parsed };
+      setChart(next);
+      try { localStorage.setItem(CHART_KEY, JSON.stringify(next)); } catch { /* storage full or blocked: still used this visit */ }
+    } catch (e) { setChartError(e.message); }
+  };
+  const clearChart = () => {
+    setChart(null); setChartError('');
+    try { localStorage.removeItem(CHART_KEY); } catch { /* ignore */ }
+  };
+  const downloadSample = () => {
+    const bytes = writeXlsx(sampleChartRows(), { sheetName: 'Sizes', colWidths: [14, 8, 12, 12] });
+    saveBlob(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'size-chart-sample.xlsx');
+  };
   const resultsRef = useRef([]);
 
   // ── the image ──
@@ -212,7 +254,7 @@ function SizeGenerator() {
   }, [openFile]);
 
   // ── the size pattern and the suggestions ──
-  const pattern = useMemo(() => (type === 'custom' ? customPattern(customLen, customWid) : PATTERNS[type]), [type, customLen, customWid]);
+  const pattern = useMemo(() => (type === 'custom' ? customPattern(customLen, customWid) : (allPatterns[type] || PATTERNS.tshirt)), [type, customLen, customWid, allPatterns]);
   const steps = useMemo(() => perSize(pattern), [pattern]);
   const aspect = source ? source.canvas.width / source.canvas.height : NaN;
   const suggestion = useMemo(() => (source ? suggestBase(pattern, baseSize, aspect) : null), [source, pattern, baseSize, aspect]);
@@ -348,7 +390,7 @@ function SizeGenerator() {
               <h3>2 · Garment and size</h3>
               <label>Type
                 <select value={type} onChange={(e) => setType(e.target.value)}>
-                  {Object.values(PATTERNS).map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+                  {Object.values(allPatterns).map((p) => <option key={p.key} value={p.key}>{p.label}{p.fromFile ? ' (from Excel)' : ''}</option>)}
                   <option value="custom">Custom steps</option>
                 </select>
               </label>
@@ -360,7 +402,7 @@ function SizeGenerator() {
                 </select>
               </label>
               {(detected.type || detected.size) && (
-                <p className="sg-hint">Read from the file name: {[detected.type && PATTERNS[detected.type]?.label, detected.size && `size ${detected.size}`].filter(Boolean).join(', ')}. Change them above if that is wrong.</p>
+                <p className="sg-hint">Read from the file name: {[detected.type && allPatterns[detected.type]?.label, detected.size && `size ${detected.size}`].filter(Boolean).join(', ')}. Change them above if that is wrong.</p>
               )}
               {type === 'custom' && (
                 <div className="sg-row2">
@@ -394,6 +436,42 @@ function SizeGenerator() {
               <p className="sg-hint">Every file is trimmed to the garment: its canvas is exactly the garment, with no empty sides. Nothing is uploaded; it all happens in your browser.</p>
             </section>
           )}
+
+          <section className="sg-card">
+            <h3>Size chart</h3>
+            {chart ? (
+              <>
+                <p className="sg-hint">Using <b>{chart.fileName}</b> for:</p>
+                <ul className="sg-chart-list">
+                  {chart.garments.map((g) => (
+                    <li key={g.key}>
+                      <b>{g.label}</b>{g.replaces ? ' (replaces built-in)' : ' (new)'}
+                      <span>{g.sizes.length} sizes, {g.sizes[0]}–{g.sizes[g.sizes.length - 1]} · +{fmt(g.perSize.length)}&quot; length, +{fmt(g.perSize.width)}&quot; width per size</span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="sg-hint">Other garments use the built-in sizes.</p>
+                {chart.problems?.length > 0 && (
+                  <details className="sg-warn">
+                    <summary>{chart.problems.length} row{chart.problems.length === 1 ? '' : 's'} not used</summary>
+                    <ul>{chart.problems.map((p) => <li key={p}>{p}</li>)}</ul>
+                  </details>
+                )}
+              </>
+            ) : (
+              <p className="sg-hint">Using the built-in sizes. Upload an Excel file to use your own measurements instead; the variance between sizes is worked out from it the same way.</p>
+            )}
+            {chartError && <p className="sg-warn">{chartError}</p>}
+            <div className="sg-chart-actions">
+              <button className="sg-btn" onClick={() => chartInputRef.current?.click()}>{chart ? 'Replace Excel' : 'Upload Excel'}</button>
+              <button className="sg-btn" onClick={downloadSample}>Download sample</button>
+              {chart && <button className="sg-btn" onClick={clearChart}>Use built-in</button>}
+            </div>
+            <input ref={chartInputRef} type="file" hidden
+              accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+              onChange={(e) => { openChart(e.target.files[0]); e.target.value = ''; }} />
+            <p className="sg-hint">Columns: {CHART_COLUMNS.join(' · ')}. One row per size, laid-flat inches (length collar to hem, width sleeve tip to sleeve tip). At least two sizes per garment.</p>
+          </section>
         </aside>
 
         <section className="sg-main">

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PATTERNS, absoluteSize, customPattern, detectGarment, fileNameForSize, fitLine, groupOf, nameForSize,
   outputSize, perSize, planSizes, stemOf, suggestBase, trimBounds, contentExtent,
+  chartFromRows, sampleChartRows, sizeFromText, inchesFromCell,
 } from './sizeVariance';
 
 describe('patterns learned from the reference sizes', () => {
@@ -202,6 +203,64 @@ describe('trim', () => {
     const o = image(6, 4, [255, 255, 255, 255], { x: 0, y: 0, w: 2, h: 4 }, [20, 20, 20, 255]);
     expect(contentExtent(o, 6, 4, 'color', [255, 255, 255])).toEqual({ x0: 0, x1: 1, y0: 0, y1: 3 });
     expect(trimBounds(o, 6, 4).ref).toEqual([20, 20, 20]);
+  });
+});
+
+describe('size chart from Excel', () => {
+  it('learns exactly the built-in patterns from the sample sheet (same process)', () => {
+    const { patterns, garments, problems } = chartFromRows(sampleChartRows(), 'sample.xlsx');
+    expect(problems).toEqual([]);
+    expect(garments.map((g) => [g.key, g.replaces])).toEqual([['tshirt', true], ['hoodie', true]]);
+    for (const key of ['tshirt', 'hoodie']) {
+      for (const f of ['lengthSlope', 'lengthIntercept', 'widthSlope', 'widthIntercept']) {
+        expect(patterns[key][f]).toBeCloseTo(PATTERNS[key][f], 10);
+      }
+      expect(patterns[key].refSizes).toEqual(PATTERNS[key].refSizes);
+      expect(patterns[key].fromFile).toBe(true);
+    }
+  });
+
+  it('uses the uploaded measurements for the size plan', () => {
+    // A new garment that grows 1" in length and 3" in width per size.
+    const rows = [['Garment', 'Size', 'Length (in)', 'Width (in)'],
+      ['Polo', 'S', 26, 36], ['', 'M', 27, 39], ['', 'L', 28, 42], ['', 'XL', 29, 45]];
+    const { patterns, garments } = chartFromRows(rows);
+    expect(garments[0]).toMatchObject({ key: 'x-polo', label: 'Polo', replaces: false, sizes: ['S', 'M', 'L', 'XL'], perSize: { length: 1, width: 3 } });
+    // Anchored on the uploaded image's own M measurements, as for the built-in patterns.
+    const plan = planSizes({ pattern: patterns['x-polo'], baseSize: 'M', baseLength: 27, baseWidth: 39 });
+    const by = Object.fromEntries(plan.map((p) => [p.size, p]));
+    expect([by.S.length, by.S.width]).toEqual([26, 36]);
+    expect([by.XL.length, by.XL.width]).toEqual([29, 45]);
+    expect([by['2XL'].length, by['2XL'].width, by['2XL'].note]).toEqual([30, 48, 'extrapolated']);
+    expect(by.L.note).toBe('within reference');
+  });
+
+  it('reads sizes and inches the way people type them', () => {
+    expect(['Small', 'XXL', '2X', 'x-large', 'Youth M', '3t', 'xxxl', 'Huge'].map(sizeFromText))
+      .toEqual(['S', '2XL', '2XL', 'XL', 'YM', '3T', '3XL', null]);
+    expect([30, '30.5', '30.5"', '30 1/2', '29,75', '31in', 'abc', ''].map(inchesFromCell))
+      .toEqual([30, 30.5, 30.5, 30.5, 29.75, 31, NaN, NaN]);
+  });
+
+  it('finds the columns in any order, below a title, and reports bad rows', () => {
+    const rows = [['My hoodie chart'], [],
+      ['Width', 'Length', 'Size', 'Type'],
+      [44.69, 33.04, 'L', 'Hoodie'], [48.41, 34.18, 'XL', ''], ['', 35, '2XL', ''], [50, 30, 'Giant', ''], [52.13, 35.32, '2XL', '']];
+    const { patterns, problems, garments } = chartFromRows(rows);
+    expect(garments.map((g) => g.key)).toEqual(['hoodie']);
+    expect(patterns.hoodie.refSizes).toEqual(['L', 'XL', '2XL']);
+    expect(problems).toHaveLength(2);
+    expect(problems[0]).toMatch(/Row 6: Hoodie 2XL needs a length and a width/);
+    expect(problems[1]).toMatch(/Row 7: "Giant"/);
+  });
+
+  it('leaves out a garment with only one size and explains a missing header', () => {
+    const one = [['Garment', 'Size', 'Length', 'Width'], ['Tee', 'L', 30, 38], ['Hoodie', 'L', 33, 44], ['', 'XL', 34, 48]];
+    const r = chartFromRows(one);
+    expect(r.garments.map((g) => g.key)).toEqual(['hoodie']);
+    expect(r.problems[0]).toMatch(/Tee: at least two different sizes/);
+    expect(() => chartFromRows([['a', 'b'], [1, 2]])).toThrow(/header row/);
+    expect(() => chartFromRows([['Size', 'Length', 'Width'], ['L', 30, 38]])).toThrow(/at least two/);
   });
 });
 

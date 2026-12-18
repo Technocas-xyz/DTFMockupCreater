@@ -75,6 +75,115 @@ function learn(key, ref) {
 
 export const PATTERNS = Object.fromEntries(Object.entries(REFERENCE).map(([k, v]) => [k, learn(k, v)]));
 
+// ── Size chart from an Excel / CSV file (overrides the built-in references) ──
+// Columns: Garment | Size | Length (in) | Width (in). Each garment's rows are
+// fitted exactly like REFERENCE above; garments not in the file keep theirs.
+export const CHART_COLUMNS = ['Garment', 'Size', 'Length (in)', 'Width (in)'];
+
+/** The sample sheet: the built-in reference measurements, in the upload format. */
+export function sampleChartRows() {
+  const rows = [CHART_COLUMNS];
+  for (const ref of Object.values(REFERENCE)) for (const [size, l, w] of ref.rows) rows.push([ref.label, size, l, w]);
+  return rows;
+}
+
+const SIZE_ALIASES = {
+  XXS: 'XS', XSMALL: 'XS', EXTRASMALL: 'XS', SMALL: 'S', SM: 'S', MEDIUM: 'M', MED: 'M', MD: 'M',
+  LARGE: 'L', LG: 'L', XLARGE: 'XL', EXTRALARGE: 'XL', XXL: '2XL', '2X': '2XL', XXLARGE: '2XL',
+  XXXL: '3XL', '3X': '3XL', XXXXL: '4XL', '4X': '4XL', XXXXXL: '5XL', '5X': '5XL',
+  YOUTHSMALL: 'YS', YOUTHS: 'YS', YOUTHMEDIUM: 'YM', YOUTHM: 'YM', YOUTHLARGE: 'YL', YOUTHL: 'YL',
+  YOUTHXL: 'YXL', YOUTHXLARGE: 'YXL', '2TODDLER': '2T', '3TODDLER': '3T', '4TODDLER': '4T', '5TODDLER': '5T',
+};
+
+/** A size as written in a sheet ("Small", "XXL", "2X", "Youth M") → chart size, or null. */
+export function sizeFromText(text) {
+  const t = String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!t) return null;
+  const s = SIZE_ALIASES[t] || t;
+  return TSHIRT_SIZES[s] ? s : null;
+}
+
+/** 30, "30.5", '30.5"', "30 1/2", "30,5" → inches, or NaN. */
+export function inchesFromCell(v) {
+  if (typeof v === 'number') return v;
+  const t = String(v ?? '').trim().replace(/(in(ch(es)?)?|["”″])$/i, '').trim().replace(',', '.');
+  const frac = /^(\d+(?:\.\d+)?)?\s*(?:(\d+)\/(\d+))?$/.exec(t);
+  if (!t || !frac || (!frac[1] && !frac[2])) return NaN;
+  return (Number(frac[1]) || 0) + (frac[2] ? Number(frac[2]) / Number(frac[3]) : 0);
+}
+
+function garmentKey(name) {
+  if (/t[\s-]?shirt|\btees?\b/i.test(name)) return 'tshirt';
+  if (/hood/i.test(name)) return 'hoodie';
+  return `x-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'garment'}`;
+}
+
+function findColumns(rows) {
+  const find = (row, re) => row.findIndex((c) => re.test(String(c)));
+  for (let r = 0; r < Math.min(rows.length, 15); r += 1) {
+    const row = rows[r] || [];
+    const size = find(row, /\bsize\b/i);
+    const length = find(row, /length|\blen\b|height/i);
+    const width = find(row, /width|chest/i);
+    if (size >= 0 && length >= 0 && width >= 0) {
+      return { header: r, garment: find(row, /garment|type|product|style|item/i), size, length, width };
+    }
+  }
+  return null;
+}
+
+/**
+ * Patterns from the rows of an uploaded sheet. Returns
+ * { patterns: { key: pattern }, garments: [{ key, label, sizes, perSize }], problems: [text] }.
+ */
+export function chartFromRows(rows, sourceName = 'your file') {
+  const cols = findColumns(rows);
+  if (!cols) throw new Error(`No header row with ${CHART_COLUMNS.join(', ')} was found. Download the sample to see the layout.`);
+  const problems = [];
+  const byGarment = new Map();
+  let current = '';
+  for (let r = cols.header + 1; r < rows.length; r += 1) {
+    const row = rows[r] || [];
+    if (!row.some((c) => String(c).trim() !== '')) continue;
+    const line = r + 1;
+    const named = cols.garment >= 0 ? String(row[cols.garment] ?? '').trim() : '';
+    if (named) current = named;
+    const garment = current || 'From Excel';
+    const size = sizeFromText(row[cols.size]);
+    const length = inchesFromCell(row[cols.length]);
+    const width = inchesFromCell(row[cols.width]);
+    if (!size) { problems.push(`Row ${line}: "${row[cols.size] ?? ''}" is not a size the page knows (XS–5XL, YS–YXL, 2T–5T); skipped.`); continue; }
+    if (!(length > 0) || !(width > 0)) { problems.push(`Row ${line}: ${garment} ${size} needs a length and a width in inches; skipped.`); continue; }
+    if (!byGarment.has(garment)) byGarment.set(garment, new Map());
+    const sizes = byGarment.get(garment);
+    if (sizes.has(size)) problems.push(`Row ${line}: ${garment} ${size} is listed twice; the later row is used.`);
+    sizes.set(size, [size, length, width]);
+  }
+
+  const patterns = {};
+  const garments = [];
+  for (const [label, sizes] of byGarment) {
+    const ordered = SIZE_ORDER.filter((s) => sizes.has(s)).map((s) => sizes.get(s));
+    const widths = new Set(ordered.map((r) => chartOf(r[0]).width));
+    if (ordered.length < 2 || widths.size < 2) {
+      problems.push(`${label}: at least two different sizes are needed to work out the variance; it was left out.`);
+      continue;
+    }
+    const key = garmentKey(label);
+    const builtIn = REFERENCE[key];
+    const pattern = learn(key, {
+      label: builtIn ? builtIn.label : label,
+      source: `${sourceName}, ${ordered[0][0]} to ${ordered[ordered.length - 1][0]}`,
+      rows: ordered,
+    });
+    pattern.fromFile = true;
+    patterns[key] = pattern;
+    garments.push({ key, label: pattern.label, sizes: ordered.map((r) => r[0]), perSize: perSize(pattern), replaces: Boolean(builtIn) });
+  }
+  if (!garments.length) throw new Error(problems[0] || 'No usable size rows were found in the file.');
+  return { patterns, garments, problems };
+}
+
 /** Pattern with the steps typed in by the user ("per size" = one standard size step). */
 export function customPattern(lengthPerSize, widthPerSize) {
   return {
