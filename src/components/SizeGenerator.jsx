@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import './SizeGenerator.css';
 import {
   PATTERNS, SIZE_GROUPS, customPattern, detectGarment, fileNameForSize, outputSize, perSize,
@@ -7,6 +7,17 @@ import {
 } from '../utils/sizeVariance';
 import { zipParts } from '../utils/zip';
 import { readCsv, readXlsx, writeXlsx } from '../utils/xlsx';
+import {
+  GARMENT_ALPHA, analyzeGarment, isPrintDpi, rankSizesByShape, readImageDpi,
+} from '../utils/garmentGeometry';
+import {
+  SAME_COLOR_DELTA, colorDistance, estimateBaseColor, hexToRgb, nearestColor, recolorRGBA, rgbToHex,
+} from '../utils/recolor';
+import {
+  activePalette, fileSafe, findColorInName, loadState, reducePalettes, saveState, stemForColor, tickedColors,
+} from '../utils/brandPalettes';
+import SizeGeneratorColors from './SizeGeneratorColors';
+import SizeGeneratorGeometry from './SizeGeneratorGeometry';
 
 // An uploaded size chart is kept in this browser until it is removed.
 const CHART_KEY = 'sizegen.sizeChart.v1';
@@ -31,14 +42,18 @@ function loadChart() {
 const MAX_SOURCE_MP = 400;   // what the browser is asked to open at all
 const DIRECT_MP = 40;        // up to this, the trim reads every pixel in one go
 const DETECT_LONG = 2048;    // above it, the trim box is found on a copy this size first
+const ANALYZE_LONG = 768;    // the garment's shape is analysed on a copy this size
 const WORK_LONG = 8000;      // longest side kept after trimming (outputs are capped at 6000)
 const PROXY_LONG = 480;
 const THUMB_LONG = 150;
+const COLOR_THUMB = 88;      // colour chips show the garment this big
+const MAX_FILES = 150;       // sizes × colours made in one go (every file is kept in memory until downloaded)
 
 const fmt = (n, d = 2) => (n === null || n === undefined || Number.isNaN(n) ? '—' : Number(n).toFixed(d));
 const signed = (n) => (n === null || n === undefined ? '—' : `${n > 0 ? '+' : ''}${fmt(n)}`);
 const kb = (bytes) => (bytes > 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 const dimsOf = (s) => ({ w: s.naturalWidth || s.width, h: s.naturalHeight || s.height });
+const luminanceOf = ([r, g, b]) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 
 function loadImage(url) {
   return new Promise((resolve, reject) => {
@@ -95,14 +110,10 @@ function drawRegion(img, sx, sy, sw, sh, dw, dh, forReading = false) {
 }
 const pixelsOf = (c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
 
-// Trim box of a very large image without ever holding all of its pixels:
-// find it on a small copy, then pin each edge exactly on a thin full-size strip.
-function trimLarge(img, w, h) {
-  const k = DETECT_LONG / Math.max(w, h);
-  const dw = Math.max(1, Math.round(w * k));
-  const dh = Math.max(1, Math.round(h * k));
-  const rough = trimBounds(pixelsOf(drawRegion(img, 0, 0, w, h, dw, dh, true)), dw, dh);
-  if (rough.mode === 'none') return { x: 0, y: 0, w, h, mode: 'none' };
+// Pin a garment box found on a small copy (dw × dh) exactly onto the full image
+// (w × h): each edge is searched on a thin strip of full-size pixels around where
+// the small copy put it, so the whole image never has to be read at once.
+function refineBox(img, w, h, rough, dw, dh) {
   const sx = w / dw; const sy = h / dh;
   const m = Math.ceil(Math.max(sx, sy)) * 2 + 2;                // search either side of each rough edge
   const clampX = (v) => Math.max(0, Math.min(w, Math.round(v)));
@@ -114,7 +125,8 @@ function trimLarge(img, w, h) {
   const strip = (ax, bx, ay, by) => {
     const sw = bx - ax; const sh = by - ay;
     if (sw <= 0 || sh <= 0) return null;
-    const e = contentExtent(pixelsOf(drawRegion(img, ax, ay, sw, sh, sw, sh, true)), sw, sh, rough.mode, rough.ref);
+    const e = contentExtent(pixelsOf(drawRegion(img, ax, ay, sw, sh, sw, sh, true)), sw, sh, rough.mode, rough.ref,
+      rough.alphaMin ? { alphaMin: rough.alphaMin } : undefined);
     return e && { x0: ax + e.x0, x1: ax + e.x1, y0: ay + e.y0, y1: ay + e.y1 };
   };
   const L = strip(clampX(x0 - m), clampX(x0 + m), spanY[0], spanY[1]);
@@ -128,6 +140,34 @@ function trimLarge(img, w, h) {
   return { x: left, y: top, w: Math.max(1, right - left + 1), h: Math.max(1, bottom - top + 1), mode: rough.mode };
 }
 
+// Trim box of a very large image without ever holding all of its pixels.
+function trimLarge(img, w, h) {
+  const k = DETECT_LONG / Math.max(w, h);
+  const dw = Math.max(1, Math.round(w * k));
+  const dh = Math.max(1, Math.round(h * k));
+  const rough = trimBounds(pixelsOf(drawRegion(img, 0, 0, w, h, dw, dh, true)), dw, dh);
+  if (rough.mode === 'none') return { x: 0, y: 0, w, h, mode: 'none' };
+  return refineBox(img, w, h, rough, dw, dh);
+}
+
+// Find the garment: look at the picture as a shape on a small copy (the largest
+// object that is not background, ignoring specks and soft shadows), then pin its
+// edges on the full-size pixels. If no garment shape can be made out, fall back
+// to trimming by pixels alone.
+function locateGarment(img, w, h) {
+  const k = Math.min(1, ANALYZE_LONG / Math.max(w, h));
+  const dw = Math.max(1, Math.round(w * k));
+  const dh = Math.max(1, Math.round(h * k));
+  const geometry = analyzeGarment(pixelsOf(drawRegion(img, 0, 0, w, h, dw, dh, true)), dw, dh);
+  if (geometry) {
+    // Edges are pinned at the same "solid cloth" level the shape was found at, so a soft shadow under the hem does not widen the trim.
+    const trim = refineBox(img, w, h, { ...geometry.bbox, mode: geometry.mode, ref: geometry.ref, alphaMin: GARMENT_ALPHA }, dw, dh);
+    return { trim, geometry };
+  }
+  const trim = w * h <= DIRECT_MP * 1e6 ? trimBounds(pixelsOf(drawRegion(img, 0, 0, w, h, w, h, true)), w, h) : trimLarge(img, w, h);
+  return { trim, geometry: null };
+}
+
 // Read the file, cut it down to the garment, and keep a small copy for previews.
 // Very large images are trimmed in pieces and kept at WORK_LONG on the long
 // side; the files made from them are capped at 6000px anyway.
@@ -138,12 +178,9 @@ async function readGarment(file) {
     const w = img.naturalWidth;
     const h = img.naturalHeight;
     if (w * h > MAX_SOURCE_MP * 1e6) throw new Error(`The image is ${(w * h / 1e6).toFixed(0)} MP (${w} × ${h}px); up to ${MAX_SOURCE_MP} MP can be opened.`);
-    let trim;
-    if (w * h <= DIRECT_MP * 1e6) {
-      trim = trimBounds(pixelsOf(drawRegion(img, 0, 0, w, h, w, h, true)), w, h);
-    } else {
-      trim = trimLarge(img, w, h);
-    }
+    const { trim, geometry } = locateGarment(img, w, h);
+    let dpi = null;
+    try { dpi = readImageDpi(new Uint8Array(await file.slice(0, 131072).arrayBuffer())); } catch { /* no resolution to read */ }
     const r = Math.min(1, WORK_LONG / Math.max(trim.w, trim.h));
     const cw = Math.max(1, Math.round(trim.w * r));
     const ch = Math.max(1, Math.round(trim.h * r));
@@ -159,6 +196,8 @@ async function readGarment(file) {
     }
     return {
       light: n > 0 && lum / n > 185,
+      baseRgb: estimateBaseColor(pd) || [128, 128, 128],          // the cloth's own colour, for recolouring
+      geometry, dpi,
       canvas, proxy, original: { w, h }, trim, reducedFrom: r < 1 ? { w: trim.w, h: trim.h } : null,
       removed: { left: trim.x, top: trim.y, right: w - trim.x - trim.w, bottom: h - trim.y - trim.h },
       preview: proxy.toDataURL('image/png'),
@@ -191,6 +230,12 @@ function SizeGenerator() {
   const [chartError, setChartError] = useState('');
   const inputRef = useRef(null);
   const chartInputRef = useRef(null);
+
+  // Brand palettes: which one is open, which colours are ticked, and the user's own palettes.
+  const [pal, dispatchPal] = useReducer(reducePalettes, undefined, () => loadState());
+  useEffect(() => { saveState(pal); }, [pal]);
+  const palette = activePalette(pal);
+  const colors = useMemo(() => tickedColors(pal, palette), [pal, palette]);
 
   // Built-in patterns, with the uploaded chart's garments laid over them.
   const allPatterns = useMemo(() => ({ ...PATTERNS, ...(chart?.patterns || {}) }), [chart]);
@@ -271,6 +316,49 @@ function SizeGenerator() {
   const planBySize = useMemo(() => Object.fromEntries(plan.map((p) => [p.size, p])), [plan]);
   const maxWidthIn = useMemo(() => Math.max(1, ...plan.map((p) => p.width)), [plan]);
 
+  // What the garment's own pixels say. Its proportions point to a size (only used when the
+  // file name gives none), and a print resolution in the file gives real inches.
+  const ranked = useMemo(() => (source?.geometry ? rankSizesByShape(pattern, aspect) : []), [source, pattern, aspect]);
+  const shape = ranked[0] && ranked[0].off < 0.12 ? ranked[0] : null;
+  // The shape only speaks against the chosen size when it is clearly closer to another one;
+  // neighbouring sizes differ by only about 4%, so a near tie counts as "fits".
+  const baseOff = ranked.find((r) => r.size === baseSize)?.off;
+  const shapeStatus = !shape ? null : (shape.size === baseSize || (baseOff !== undefined && baseOff - shape.off <= 0.03)) ? 'fits' : 'suggest';
+  useEffect(() => {
+    if (source && !detected.size && shape) setBaseSize(shape.size);
+  }, [source]); // eslint-disable-line react-hooks/exhaustive-deps -- only when a new image arrives
+  const dpiSizing = useMemo(() => (source && isPrintDpi(source.dpi)
+    ? { dpi: Math.round(source.dpi.x), length: round2(source.trim.h / source.dpi.y), width: round2(source.trim.w / source.dpi.x) }
+    : null), [source]);
+  const applyDpi = () => { setBaseLength(String(dpiSizing.length)); setBaseWidth(String(dpiSizing.width)); setManual(true); };
+
+  // Colours: the cloth's own colour, what the garment looks like in each palette colour, and the file name's colour word.
+  const baseHex = source ? rgbToHex(source.baseRgb) : '#808080';
+  const baseNearest = useMemo(() => {
+    const n = source && nearestColor(source.baseRgb, palette.colors);
+    return n && n.delta <= 15 ? n.color : null;
+  }, [source, palette]);
+  const thumbFor = useMemo(() => {
+    if (!source) return () => null;
+    const { w: pw, h: ph } = dimsOf(source.proxy);
+    const k = Math.min(1, COLOR_THUMB / Math.max(pw, ph));
+    const tw = Math.max(1, Math.round(pw * k)); const th = Math.max(1, Math.round(ph * k));
+    const small = drawRegion(source.proxy, 0, 0, pw, ph, tw, th, true);
+    const from = small.getContext('2d').getImageData(0, 0, tw, th);
+    const to = new ImageData(tw, th);
+    const cv = document.createElement('canvas'); cv.width = tw; cv.height = th;
+    const cx = cv.getContext('2d');
+    const cache = new Map();
+    return (hex) => {
+      if (cache.has(hex)) return cache.get(hex);
+      const rgb = hexToRgb(hex);
+      let url = null;
+      if (rgb) { recolorRGBA(from.data, to.data, source.baseRgb, rgb); cx.putImageData(to, 0, 0); url = cv.toDataURL('image/png'); }
+      cache.set(hex, url);
+      return url;
+    };
+  }, [source]);
+
   const res = useMemo(() => ({ mode, longSide: Math.max(100, Number(longSide) || 2000) }), [mode, longSide]);
   const pixels = useMemo(() => {
     if (!source) return {};
@@ -301,28 +389,47 @@ function SizeGenerator() {
   });
   const chosen = plan.filter((p) => selected.has(p.size));
   const busy = Boolean(progress);
+  const totalFiles = chosen.length * Math.max(1, colors.length);
 
   // ── generating ──
+  // Every ticked size is drawn once; every ticked colour is then made from that
+  // drawing (the cloth recoloured to the brand code, shading kept). A colour the
+  // garment already is keeps the original pixels.
   const generate = async () => {
-    if (!source || !chosen.length || busy) return;
+    if (!source || !chosen.length || busy || totalFiles > MAX_FILES) return;
     clearResults(); setError('');
     const stem = stemOf(file?.name) || 'garment';
+    const baseName = findColorInName(file?.name, palette.colors)?.name || null;
     const { w: bw, h: bh } = dimsOf(source.canvas);
+    const variants = colors.length ? colors : [null];
     const made = [];
+    let n = 0;
     try {
-      for (let i = 0; i < chosen.length; i += 1) {
-        const p = chosen[i];
-        setProgress({ done: i, total: chosen.length, size: p.size });
-        await new Promise((r) => setTimeout(r, 0));              // let the progress paint
+      for (const p of chosen) {
         const px = pixels[p.size];
-        const canvas = px.w === bw && px.h === bh ? source.canvas : renderResized(source.canvas, px.w, px.h);
-        const blob = await toBlob(canvas);
-        made.push({
-          size: p.size, name: fileNameForSize(stem, baseSize, p.size), blob, url: URL.createObjectURL(blob),
-          w: px.w, h: px.h, length: p.length, width: p.width, capped: px.capped,
-        });
-        resultsRef.current = [...made];
-        setResults([...made]);
+        const work = px.w === bw && px.h === bh ? drawRegion(source.canvas, 0, 0, bw, bh, bw, bh) : renderResized(source.canvas, px.w, px.h);
+        const recolored = (c) => c && colorDistance(source.baseRgb, hexToRgb(c.hex)) >= SAME_COLOR_DELTA;
+        const ctx = work.getContext('2d');
+        const orig = variants.some(recolored) ? ctx.getImageData(0, 0, px.w, px.h) : null;
+        const out = orig ? ctx.createImageData(px.w, px.h) : null;
+        let dirty = false;
+        for (const c of variants) {
+          setProgress({ done: n, total: totalFiles, label: `${p.size}${c ? ` · ${c.name}` : ''}` });
+          await new Promise((r) => setTimeout(r, 0));            // let the progress paint
+          const change = recolored(c);
+          if (change) { recolorRGBA(orig.data, out.data, source.baseRgb, hexToRgb(c.hex)); ctx.putImageData(out, 0, 0); dirty = true; }
+          else if (dirty) { ctx.putImageData(orig, 0, 0); dirty = false; }
+          const blob = await toBlob(work);
+          made.push({
+            key: `${p.size}|${c ? c.hex : 'original'}`, size: p.size, group: c ? c.name : null, groupHex: c ? c.hex : null,
+            light: change ? luminanceOf(hexToRgb(c.hex)) > 0.7 : source.light,
+            name: fileNameForSize(change ? stemForColor(stem, baseName, c.name) : stem, baseSize, p.size),
+            blob, url: URL.createObjectURL(blob), w: px.w, h: px.h, length: p.length, width: p.width, capped: px.capped,
+          });
+          n += 1;
+          resultsRef.current = [...made];
+          setResults([...made]);
+        }
       }
     } catch (e) { setError(e.message); } finally { setProgress(null); }
   };
@@ -331,15 +438,27 @@ function SizeGenerator() {
     if (!results.length || zipping) return;
     setZipping(true);
     try {
+      const folders = new Set(results.map((r) => r.group)).size > 1;       // one folder per colour when there are several
       const files = [];
-      for (const r of results) files.push({ name: r.name, data: new Uint8Array(await r.blob.arrayBuffer()) });
+      for (const r of results) files.push({ name: folders && r.group ? `${fileSafe(r.group)}/${r.name}` : r.name, data: new Uint8Array(await r.blob.arrayBuffer()) });
       saveBlob(new Blob(zipParts(files), { type: 'application/zip' }), `${stemOf(file?.name) || 'garment'}-sizes.zip`);
     } catch (e) { setError(e.message); } finally { setZipping(false); }
   };
 
+  // The results, a group per colour (one unnamed group when no colour was ticked).
+  const resultGroups = useMemo(() => {
+    const out = [];
+    for (const r of results) {
+      let g = out.find((x) => x.name === r.group);
+      if (!g) { g = { name: r.group, hex: r.groupHex, items: [] }; out.push(g); }
+      g.items.push(r);
+    }
+    return out;
+  }, [results]);
+
   // ── render ──
   const trimNote = source && (source.trim.mode === 'color'
-    ? 'No transparent background was found, so the image was trimmed by its corner colour. A PNG with a transparent background trims more cleanly.'
+    ? 'No transparent background was found, so the garment was told apart from the background by colour. A PNG with a transparent background is more exact.'
     : source.trim.mode === 'none'
       ? 'Nothing could be trimmed: the garment already fills the image, or its background could not be told apart.'
       : null);
@@ -381,6 +500,7 @@ function SizeGenerator() {
                 </dl>
                 {trimNote && <p className="sg-warn">{trimNote}</p>}
                 {source.reducedFrom && <p className="sg-hint">This is a very large image, so after trimming it is worked at {WORK_LONG}px on the long side. The files it makes are capped at 6000px anyway.</p>}
+                <SizeGeneratorGeometry source={source} baseSize={baseSize} shape={shape} shapeStatus={shapeStatus} dpiSizing={dpiSizing} onUseSize={setBaseSize} onUseDpi={applyDpi} />
               </>
             )}
           </section>
@@ -538,13 +658,26 @@ function SizeGenerator() {
                   </div>
                 )}
 
+              </section>
+
+              <SizeGeneratorColors
+                state={pal} dispatch={dispatchPal} thumbFor={thumbFor} disabled={busy} onMessage={setError}
+                base={{ hex: baseHex, nearest: baseNearest }}
+              />
+
+              <section className="sg-card">
+                <h3>5 · Make the files</h3>
                 <div className="sg-actions">
-                  <button className="sg-btn sg-btn-primary" onClick={generate} disabled={!chosen.length || busy}>
-                    {busy ? `Generating ${progress.size}… (${progress.done + 1} of ${progress.total})` : `Generate ${chosen.length || ''} size${chosen.length === 1 ? '' : 's'}`}
+                  <button className="sg-btn sg-btn-primary" onClick={generate} disabled={!chosen.length || busy || totalFiles > MAX_FILES}>
+                    {busy ? `Making ${progress.label}… (${Math.min(progress.done + 1, progress.total)} of ${progress.total})` : `Generate ${totalFiles || ''} file${totalFiles === 1 ? '' : 's'}`}
                   </button>
+                  {!busy && chosen.length > 0 && (
+                    <span className="sg-muted">{chosen.length} size{chosen.length === 1 ? '' : 's'} × {colors.length || 1} colour{colors.length > 1 ? 's' : ' (the original)'}</span>
+                  )}
                   {!chosen.length && !busy && <span className="sg-muted">Tick the sizes you want. The size of this image can be included to get it trimmed.</span>}
                   {busy && <span className="sg-bar"><span style={{ width: `${(progress.done / progress.total) * 100}%` }} /></span>}
                 </div>
+                {totalFiles > MAX_FILES && <p className="sg-warn">{totalFiles} files is more than can be made at once ({MAX_FILES}). Tick fewer sizes or colours and make the rest in a second run.</p>}
               </section>
 
               {results.length > 0 && (
@@ -553,18 +686,23 @@ function SizeGenerator() {
                     <h3>{busy ? 'Generating…' : `${results.length} file${results.length === 1 ? '' : 's'} ready`}</h3>
                     {!busy && <button className="sg-btn sg-btn-primary" onClick={downloadZip} disabled={zipping}>{zipping ? 'Making the ZIP…' : 'Download all (ZIP)'}</button>}
                   </div>
-                  <ul className="sg-results">
-                    {results.map((r) => (
-                      <li key={r.size}>
-                        <div className={`sg-thumb sg-thumb-result ${source.light ? 'sg-dark' : ''}`}><img src={r.url} alt={r.size} /></div>
-                        <div className="sg-result-text">
-                          <b>{r.name}</b>
-                          <span>{r.w} × {r.h}px · garment {fmt(r.length)}&quot; × {fmt(r.width)}&quot; · {kb(r.blob.size)}{r.capped ? ' · capped at 6000px' : ''}</span>
-                        </div>
-                        <button className="sg-btn" onClick={() => saveBlob(r.blob, r.name)}>Download</button>
-                      </li>
-                    ))}
-                  </ul>
+                  {resultGroups.map((g) => (
+                    <div key={g.name || 'all'} className="sg-result-group">
+                      {g.name && <h4><span className="sg-swatch" style={{ background: g.hex }} />{g.name} <small>{g.hex} · {g.items.length} file{g.items.length === 1 ? '' : 's'}</small></h4>}
+                      <ul className="sg-results">
+                        {g.items.map((r) => (
+                          <li key={r.key}>
+                            <div className={`sg-thumb sg-thumb-result ${r.light ? 'sg-dark' : ''}`}><img src={r.url} alt={r.name} /></div>
+                            <div className="sg-result-text">
+                              <b>{r.name}</b>
+                              <span>{r.w} × {r.h}px · garment {fmt(r.length)}&quot; × {fmt(r.width)}&quot; · {kb(r.blob.size)}{r.capped ? ' · capped at 6000px' : ''}</span>
+                            </div>
+                            <button className="sg-btn" onClick={() => saveBlob(r.blob, r.name)}>Download</button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
                 </section>
               )}
             </>
