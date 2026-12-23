@@ -54,6 +54,12 @@ const signed = (n) => (n === null || n === undefined ? '—' : `${n > 0 ? '+' : 
 const kb = (bytes) => (bytes > 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 const dimsOf = (s) => ({ w: s.naturalWidth || s.width, h: s.naturalHeight || s.height });
 const luminanceOf = ([r, g, b]) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+const NOTE_HELP = {
+  original: 'The size of the image you uploaded, only trimmed.',
+  'within reference': 'Between the measured sizes this pattern was learned from: the most reliable.',
+  extrapolated: 'Outside the measured sizes: worked out by continuing the pattern, so less certain.',
+  'different cut': 'A different group (adult, youth, toddler) from the image, cut differently: approximate.',
+};
 
 function loadImage(url) {
   return new Promise((resolve, reject) => {
@@ -230,6 +236,10 @@ function SizeGenerator() {
   const [chartError, setChartError] = useState('');
   const inputRef = useRef(null);
   const chartInputRef = useRef(null);
+  const sizesRef = useRef(null);
+  const colorsRef = useRef(null);
+  const makeRef = useRef(null);
+  const jump = (ref) => ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   // Brand palettes: which one is open, which colours are ticked, and the user's own palettes.
   const [pal, dispatchPal] = useReducer(reducePalettes, undefined, () => loadState());
@@ -301,6 +311,8 @@ function SizeGenerator() {
   // ── the size pattern and the suggestions ──
   const pattern = useMemo(() => (type === 'custom' ? customPattern(customLen, customWid) : (allPatterns[type] || PATTERNS.tshirt)), [type, customLen, customWid, allPatterns]);
   const steps = useMemo(() => perSize(pattern), [pattern]);
+  const refSizes = (pattern.reference || pattern).refSizes || [];
+  const refRange = refSizes.length ? `${refSizes[0]}–${refSizes[refSizes.length - 1]}` : 'of the measured sizes';
   const aspect = source ? source.canvas.width / source.canvas.height : NaN;
   const suggestion = useMemo(() => (source ? suggestBase(pattern, baseSize, aspect) : null), [source, pattern, baseSize, aspect]);
 
@@ -599,6 +611,12 @@ function SizeGenerator() {
 
           {source && (
             <>
+              <nav className="sg-steps" aria-label="Steps">
+                <button onClick={() => jump(sizesRef)}><b>3 · Sizes</b><span>{selected.size ? `${selected.size} ticked` : 'none ticked'}</span></button>
+                <button onClick={() => jump(colorsRef)}><b>4 · Colours</b><span>{colors.length ? `${colors.length} ticked` : 'optional'}</span></button>
+                <button onClick={() => jump(makeRef)} className="sg-steps-go"><b>5 · Generate</b><span>{totalFiles ? `${totalFiles} file${totalFiles === 1 ? '' : 's'}` : 'tick a size'}</span></button>
+              </nav>
+
               <section className="sg-card">
                 <h3>The size pattern</h3>
                 <p className="sg-lead">
@@ -608,8 +626,15 @@ function SizeGenerator() {
                 </p>
               </section>
 
-              <section className="sg-card">
+              <section className="sg-card sg-anchor" ref={sizesRef}>
                 <h3>3 · Choose the sizes to generate</h3>
+                <dl className="sg-legend">
+                  <div><dt><span className="sg-pill sg-pill-original">original</span></dt><dd>The size of the image you uploaded. It keeps the length and width in the boxes on the left and is only trimmed.</dd></div>
+                  <div><dt><span className="sg-pill sg-pill-within-reference">within reference</span></dt><dd>A size inside the range {refRange}, the measured sizes this pattern was learned from. The most reliable.</dd></div>
+                  <div><dt><span className="sg-pill sg-pill-extrapolated">extrapolated</span></dt><dd>A size outside the range {refRange}. It is worked out by continuing the pattern, so it is less certain.</dd></div>
+                  <div><dt><span className="sg-pill sg-pill-different-cut">different cut</span></dt><dd>A size from another group than the image (adult, youth, toddler). Those are cut differently, so the numbers are approximate.</dd></div>
+                  <div><dt><span className="sg-legend-term">(capped)</span></dt><dd>The file is limited to 6000px on its longest side, so it is smaller than the true scale of this size.</dd></div>
+                </dl>
                 <div className="sg-groups">
                   {SIZE_GROUPS.map((g) => (
                     <span key={g.id} className="sg-group-btns">
@@ -624,7 +649,16 @@ function SizeGenerator() {
                   <div className="sg-table-wrap">
                     <table className="sg-table">
                       <thead>
-                        <tr><th /><th>Size</th><th>Preview</th><th>Length</th><th>Width</th><th>Δ vs previous</th><th>Output</th><th>Note</th></tr>
+                        <tr>
+                          <th />
+                          <th>Size</th>
+                          <th>Preview</th>
+                          <th title="Collar to hem, in inches">Length</th>
+                          <th title="Sleeve tip to sleeve tip, in inches">Width</th>
+                          <th title="How much longer and wider than the size before it, in inches (length / width)">Δ vs previous</th>
+                          <th title="Pixel size of the file that will be made">Output</th>
+                          <th title="How far to trust this size; the key is above the table">Note</th>
+                        </tr>
                       </thead>
                       <tbody>
                         {SIZE_GROUPS.map((group) => (
@@ -647,7 +681,7 @@ function SizeGenerator() {
                                   <td>{fmt(p.width)}&quot;</td>
                                   <td>{p.dLength === null ? '—' : `${signed(p.dLength)} / ${signed(p.dWidth)}`}</td>
                                   <td>{px ? `${px.w} × ${px.h}px${px.capped ? ' (capped)' : ''}` : '—'}</td>
-                                  <td><span className={`sg-pill sg-pill-${p.note.replace(/\s+/g, '-')}`}>{p.note}</span></td>
+                                  <td><span className={`sg-pill sg-pill-${p.note.replace(/\s+/g, '-')}`} title={NOTE_HELP[p.note]}>{p.note}</span></td>
                                 </tr>
                               );
                             })}
@@ -660,12 +694,14 @@ function SizeGenerator() {
 
               </section>
 
-              <SizeGeneratorColors
-                state={pal} dispatch={dispatchPal} thumbFor={thumbFor} disabled={busy} onMessage={setError}
-                base={{ hex: baseHex, nearest: baseNearest }}
-              />
+              <div className="sg-anchor" ref={colorsRef}>
+                <SizeGeneratorColors
+                  state={pal} dispatch={dispatchPal} thumbFor={thumbFor} disabled={busy} onMessage={setError}
+                  base={{ hex: baseHex, nearest: baseNearest }}
+                />
+              </div>
 
-              <section className="sg-card">
+              <section className="sg-card sg-anchor" ref={makeRef}>
                 <h3>5 · Make the files</h3>
                 <div className="sg-actions">
                   <button className="sg-btn sg-btn-primary" onClick={generate} disabled={!chosen.length || busy || totalFiles > MAX_FILES}>

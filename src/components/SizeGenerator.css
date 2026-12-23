@@ -123,3 +123,19 @@ details.sg-warn ul { margin: 4px 0 0; padding-left: 16px; }
 .sg-rename { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .sg-result-group h4 { margin: 10px 0 6px; font-size: 12px; display: flex; align-items: center; }
 .sg-result-group h4 small { margin-left: 8px; color: #64748b; font-weight: 500; }
+
+/* Steps bar: stays in view and jumps to a step */
+.sg-steps { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; padding: 2px 0 8px; background: #f1f5f9; }
+.sg-steps button { flex: 1; display: flex; justify-content: space-between; align-items: center; gap: 8px; height: 38px; padding: 0 14px; border: 1px solid #cbd5e1; border-radius: 9px; background: #fff; color: #0f172a; font-size: 12px; cursor: pointer; }
+.sg-steps button:hover { border-color: #94a3b8; }
+.sg-steps button span { color: #64748b; font-size: 11px; }
+.sg-steps .sg-steps-go { background: #059669; border-color: #059669; color: #fff; }
+.sg-steps .sg-steps-go span { color: #d1fae5; }
+.sg-anchor { scroll-margin-top: 52px; }
+
+/* The key to the Note column */
+.sg-legend { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 6px 18px; padding: 8px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; }
+.sg-legend > div { display: flex; gap: 8px; align-items: flex-start; font-size: 11px; line-height: 1.45; color: #475569; }
+.sg-legend dt { flex: 0 0 112px; }
+.sg-legend dd { margin: 0; }
+.sg-legend-term { font-weight: 700; color: #334155; font-size: 11px; }
