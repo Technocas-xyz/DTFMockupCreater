@@ -18,6 +18,11 @@ const ALL_PAGES = [
   { id: 'contrast', label: 'Contrast Checker' },
   { id: 'ailab', label: 'AI Artwork Lab' },
   { id: 'tasks', label: 'Task Manager' },
+  { id: 'trend', label: 'Trend Research' },
+  { id: 'nicheplan', label: 'Weekly Niche Plan' },
+  { id: 'collagegen', label: 'Collage Generation' },
+  { id: 'collageproc', label: 'Collage Processing' },
+  { id: 'publishing', label: 'Publishing Studio' },
   { id: 'users', label: 'User Management' },
 ];
 

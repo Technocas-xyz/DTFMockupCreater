@@ -20,6 +20,14 @@ const menuItems = [
     { icon: 'calculator', label: 'GS Price Calculator', page: 'gscalc' },
     { icon: 'calculator', label: 'GS Optimizer', page: 'gsoptimize' },
   ]},
+  { group: 'AI Artwork Studio', items: [
+    { icon: 'reports', label: 'Trend Research', page: 'trend' },
+    { icon: 'calculator', label: 'Weekly Niche Plan', page: 'nicheplan' },
+    { icon: 'ailab', label: 'Collage Generation', page: 'collagegen' },
+    { icon: 'gangsheet', label: 'Collage Processing', page: 'collageproc' },
+    { icon: 'mockupv2', label: 'Mockup Studio', page: 'mockupv2' },
+    { icon: 'products', label: 'Publishing Studio', page: 'publishing' },
+  ]},
   { group: 'On Testing', items: [
     { icon: 'orders', label: 'Mockup Preview (OLD)', page: 'orders' },
     { icon: 'qa', label: 'QA Analysis', page: 'qa' },

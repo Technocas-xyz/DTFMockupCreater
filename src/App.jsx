@@ -23,6 +23,7 @@ import TaskManager from './components/TaskManager';
 import GangSheetCalculator from './components/GangSheetCalculator';
 import GangSheetOptimizer from './components/GangSheetOptimizer';
 import LayerPanel from './components/LayerPanel';
+import AIStudioPage from './components/aistudio/AIStudioPage';
 import { TSHIRT_SIZES, TSHIRT_COLORS, SIZE_ORDER } from './constants/tshirtSizes';
 import { GARMENTS_API, SERVE_IMAGE_URL, detectApiBase, getGarmentsUrl, getServeImageUrl } from './utils/apiConfig';
 import './App.css';
@@ -446,7 +447,7 @@ function App() {
   // the editor and the task list used to land on "You don't have access to this
   // page" with a perfectly usable sidebar beside it. Follow the sidebar's own
   // order and open the first page this person is allowed to see.
-  const PAGE_ORDER = ['tasks', 'vault', 'bgremover', 'printready', 'prbatch', 'mockupv2', 'sizegen', 'gangsheet', 'garments', 'batch', 'gscalc', 'gsoptimize', 'qa', 'contrast', 'ailab', 'orders', 'garment-types', 'users'];
+  const PAGE_ORDER = ['tasks', 'vault', 'bgremover', 'printready', 'prbatch', 'mockupv2', 'sizegen', 'gangsheet', 'garments', 'batch', 'gscalc', 'gsoptimize', 'trend', 'nicheplan', 'collagegen', 'collageproc', 'publishing', 'qa', 'contrast', 'ailab', 'orders', 'garment-types', 'users'];
   useEffect(() => {
     if (!authUser || !authVerified || hasPageAccess(currentPage)) return;
     const landing = PAGE_ORDER.find(hasPageAccess);
@@ -728,6 +729,10 @@ function App() {
           onSendToMockup={sendToMockup}
         />
       );
+    }
+
+    if (['trend', 'nicheplan', 'collagegen', 'collageproc', 'publishing'].includes(currentPage)) {
+      return <AIStudioPage page={currentPage} />;
     }
 
     if (currentPage === 'prbatch') {
