@@ -24,6 +24,7 @@ RUNNING_STATES = ("queued", "in_progress")
 
 
 def _fail(job_id: int, message: str, *, state: str = "Failed", **fields) -> None:
+    log.error("Astra job %s -> %s: %s", job_id, state, scrub(message))
     with db.tx() as cur:
         jobs.transition(cur, job_id, state, scrub(message), level="error",
                         locked_by=None, locked_until=None, **fields)
@@ -183,8 +184,12 @@ def process(job: dict, client: OpenAIClient | None = None) -> None:
             tool_calls=tool_calls, duration_ms=duration_ms, is_test=bool(job.get("is_test"))))
 
     if status != "completed":
-        err = (response.get("error") or {}).get("message") or (response.get("incomplete_details") or {}).get("reason") \
+        err_obj = response.get("error") or {}
+        err = err_obj.get("message") or (response.get("incomplete_details") or {}).get("reason") \
             or f"status {status}"
+        if err_obj.get("code"):
+            err = f"{err} (code: {err_obj['code']})"
+        log.warning("Astra job %s ended with status %s: %s", job_id, status, scrub(err))
         with db.tx() as cur:
             cost = record(cur)
             jobs.transition(cur, job_id, "Failed", scrub(f"Astra did not finish: {err}"), level="error",
