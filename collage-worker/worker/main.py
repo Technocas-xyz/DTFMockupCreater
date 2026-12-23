@@ -1,0 +1,73 @@
+"""Worker loop. Later pipeline stages (Sunburst, cropping, Flare) register here."""
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import astra, config, db, jobs
+from .jobs import LockLost
+from .openai_client import scrub
+
+log = logging.getLogger("worker")
+stop = threading.Event()
+HEARTBEAT = Path(config.DATA_DIR) / "worker.heartbeat"
+
+
+def _run_astra(job: dict) -> None:
+    try:
+        astra.process(job)
+    except LockLost as exc:
+        log.warning("%s", exc)
+    except Exception as exc:  # a bug must not leave the job locked and silent
+        log.exception("Astra job %s crashed", job["id"])
+        try:
+            with db.tx() as cur:
+                jobs.transition(cur, job["id"], "Manual Review Required",
+                                scrub(f"Worker error: {type(exc).__name__}: {exc}"), level="error",
+                                locked_by=None, locked_until=None, review_reason="Worker error")
+        except Exception:
+            log.exception("Could not record the failure for job %s", job["id"])
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    Path(config.DATA_DIR).mkdir(parents=True, exist_ok=True)
+    log.info("Collage worker %s started", config.WORKER_ID)
+
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="astra")  # Astra runs one at a time
+    astra_future = None
+    while not stop.is_set():
+        try:
+            HEARTBEAT.write_text(str(int(time.time())))
+            if astra_future is None or astra_future.done():
+                with db.tx() as cur:
+                    job = jobs.claim(cur, "astra", "Astra Queued", "Astra Processing",
+                                     config.WORKER_ID, config.LOCK_SECONDS)
+                if job:
+                    log.info("Claimed %s (was %s)", job["code"], job["prev_state"])
+                    astra_future = pool.submit(_run_astra, job)
+        except Exception:
+            log.exception("Tick failed")
+        stop.wait(config.TICK_SECONDS)
+
+    log.info("Shutting down; waiting for the running job to reach a safe point")
+    pool.shutdown(wait=True, cancel_futures=True)
+
+
+def healthcheck() -> int:
+    """Exit 0 when the loop has ticked recently."""
+    try:
+        return 0 if time.time() - int(HEARTBEAT.read_text()) < 60 else 1
+    except (OSError, ValueError):
+        return 1
+
+
+if __name__ == "__main__":
+    main()

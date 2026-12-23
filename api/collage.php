@@ -9,6 +9,14 @@
 //   POST ?action=settings_save    admin: { key, value }
 //   POST ?action=pricing_add      admin: { model, metric, mode, usd_per_million }
 //   GET  ?action=audit            admin: recent audit log
+//   POST ?action=astra_run        editor: { focus, categories[], plan_count, week_of }
+//   GET  ?action=astra_runs       recent Astra research runs with their log
+//   GET  ?action=plans_list       search, filters, sort, pagination
+//   GET  ?action=plan_get&id=     plan, boards, planned artworks
+//   POST ?action=plan_update      editor: { id, fields…, boards:[{id,prompt}] }
+//   POST ?action=plan_approve     editor: { ids[] }  → creates Sunburst jobs
+//   POST ?action=plan_reject      editor: { ids[], reason }
+//   POST ?action=plan_delete      editor: { ids[] }   plan_restore: same
 
 require_once __DIR__ . '/auth-helpers.php';
 require_once __DIR__ . '/collage/schema.php';
@@ -18,7 +26,10 @@ header('Content-Type: application/json');
 
 const COLLAGE_PAGES = ['trend', 'nicheplan', 'collagegen', 'collageproc', 'publishing'];
 const COLLAGE_ROLE_RANK = ['viewer' => 1, 'editor' => 2, 'admin' => 3, 'superadmin' => 4];
-const COLLAGE_SETTING_KEYS = ['models', 'processing', 'sunburst', 'flare', 'grids', 'queue', 'budget', 'upscale'];
+const COLLAGE_SETTING_KEYS = ['models', 'processing', 'sunburst', 'flare', 'grids', 'queue', 'budget', 'upscale', 'astra', 'estimates'];
+const COLLAGE_TREND_TYPES = ['emerging', 'established', 'seasonal', 'evergreen'];
+const COLLAGE_EDITABLE_PLAN_STATES = ['Awaiting Approval', 'Planned', 'Rejected'];
+const COLLAGE_QUALITIES = ['low', 'medium', 'high', 'auto'];
 const COLLAGE_METRICS = ['text_in', 'text_cached_in', 'image_in', 'image_cached_in', 'image_out', 'text_out'];
 
 function collageFail(int $status, string $message): void {
@@ -134,6 +145,16 @@ if ($action === 'settings_save') {
         }
     }
     if ($key === 'processing') $value = ['mode' => 'batch', 'allow_synchronous' => false]; // Batch only
+    if ($key === 'estimates') {
+        $tok = $value['image_out_tokens'] ?? [];
+        if (!is_array($tok)) collageFail(400, 'image_out_tokens must be an object');
+        foreach ($tok as $k => $v) {
+            if (!preg_match('/^[A-Za-z0-9._:\/-]+\|[a-z]+\|\d+x\d+$/', (string)$k) || !is_numeric($v) || $v < 0) {
+                collageFail(400, "Invalid estimate '$k' (use model|quality|WIDTHxHEIGHT)");
+            }
+        }
+        $value = ['image_out_tokens' => (object)$tok];
+    }
     if ($key === 'queue') {
         $c = (int)($value['concurrency'] ?? 0);
         if ($c < 1 || $c > 20) collageFail(400, 'Concurrency must be between 1 and 20');
@@ -182,5 +203,8 @@ if ($action === 'audit') {
     echo json_encode(['items' => $st->fetchAll()]);
     exit;
 }
+
+// Astra research runs and plan review. Included here so it shares the helpers above.
+require __DIR__ . '/collage/plans.php';
 
 collageFail(400, 'Unknown action');

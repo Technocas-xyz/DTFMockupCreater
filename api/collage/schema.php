@@ -245,6 +245,17 @@ function initCollageSchema(PDO $db): void {
     )");
     $db->exec("CREATE INDEX IF NOT EXISTS ix_ai_audit_at ON ai_audit_log(at DESC)");
 
+    // Columns added after the first release. ADD COLUMN IF NOT EXISTS keeps
+    // servers that already created the tables in step with fresh installs.
+    $db->exec("ALTER TABLE ai_plans ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{}'::jsonb");
+    $db->exec("ALTER TABLE ai_plans ADD COLUMN IF NOT EXISTS rejected_reason TEXT NULL");
+    $db->exec("ALTER TABLE ai_artworks ADD COLUMN IF NOT EXISTS brief JSONB NOT NULL DEFAULT '{}'::jsonb");
+    $db->exec("ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS tool_calls INTEGER NOT NULL DEFAULT 0");
+    $db->exec("ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS text_cached_tokens BIGINT NOT NULL DEFAULT 0");
+    $db->exec("ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS text_out_tokens BIGINT NOT NULL DEFAULT 0");
+    // FALSE means a price was missing when this usage was recorded; cost_usd is then a lower bound.
+    $db->exec("ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS priced BOOLEAN NOT NULL DEFAULT TRUE");
+
     collageSeedDefaults($db);
     $done = true;
 }
@@ -254,7 +265,9 @@ function collageSeedDefaults(PDO $db): void {
     $defaults = [
         // Model ids come from here. Astra is empty on purpose: set it in Settings.
         'models' => [
-            'astra' => '',
+            // Documented as the research model for web search (OpenAI web search guide).
+            // Still just a setting: change it in Settings if your project uses another id.
+            'astra' => 'gpt-6.3-astra',
             'sunburst' => 'gpt-image-2.6-sunburst',
             'sunburst_fallback' => 'gpt-image-2.5-sunburst',
             'flare' => 'gpt-image-2.6-flare',
@@ -275,9 +288,17 @@ function collageSeedDefaults(PDO $db): void {
         'queue' => ['concurrency' => 2, 'max_attempts' => 5, 'backoff_base_seconds' => 60, 'backoff_max_seconds' => 3600, 'poll_seconds' => 60],
         'budget' => ['daily_usd' => 0, 'monthly_usd' => 0, 'per_job_usd' => 0, 'enforce' => true], // 0 = no limit
         'upscale' => ['enabled' => true, 'engine' => 'real-esrgan'],
+        // Astra research: how far back it looks, how many plans per run, reasoning effort.
+        'astra' => ['reasoning_effort' => 'high', 'max_plans_per_run' => 10, 'dedupe_days' => 90, 'poll_seconds' => 15, 'timeout_minutes' => 30],
+        // Manual image-output token estimates, keyed "model|quality|size". Used for cost
+        // estimates only until real usage exists for that combination.
+        'estimates' => ['image_out_tokens' => new stdClass()],
     ];
     $st = $db->prepare("INSERT INTO ai_settings (key, value) VALUES (?, CAST(? AS jsonb)) ON CONFLICT (key) DO NOTHING");
     foreach ($defaults as $k => $v) $st->execute([$k, json_encode($v)]);
+    // Earlier releases seeded an empty Astra id; fill it only if it was never set.
+    $db->exec("UPDATE ai_settings SET value = jsonb_set(value, '{astra}', '\"gpt-6.3-astra\"')
+               WHERE key = 'models' AND COALESCE(value->>'astra', '') = ''");
 
     // Capabilities as stated by the official docs (checked 21 Dec 2026). source='docs'
     // marks them as unverified against this project until Verify models runs.

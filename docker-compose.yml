@@ -65,10 +65,29 @@ services:
     mem_limit: 6g
     restart: unless-stopped
 
+  # AI Artwork Generation worker: Astra research now; Sunburst, cropping and
+  # Flare later. The only container that talks to OpenAI. Reads and writes the
+  # same dtf tables as api/collage.php, so a restart resumes where it stopped.
+  collage-worker:
+    build: ./collage-worker
+    environment:
+      - DB_SCHEMA=dtf
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+    env_file:
+      - /root/decoinks/backend/.env
+    volumes:
+      - collage-data:/data
+    networks:
+      - default
+      - decoinks_central
+    mem_limit: 1g
+    restart: unless-stopped
+
 volumes:
   garment-data:
   vault-index:
   print-ready-data:
+  collage-data:
 
 networks:
   decoinks_central:

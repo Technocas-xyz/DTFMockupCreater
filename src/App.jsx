@@ -732,7 +732,7 @@ function App() {
     }
 
     if (['trend', 'nicheplan', 'collagegen', 'collageproc', 'publishing'].includes(currentPage)) {
-      return <AIStudioPage page={currentPage} />;
+      return <AIStudioPage page={currentPage} onNavigate={(p) => { if (hasPageAccess(p)) setCurrentPage(p); }} />;
     }
 
     if (currentPage === 'prbatch') {

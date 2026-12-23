@@ -148,4 +148,9 @@ Every queue gets search, filters, sorting, pagination, bulk selection, retry, de
 
 ## 14. Progress
 
+- Step 3 done (code complete, needs a live run): `collage-worker/` (Python worker, `planning.py`, `astra.py`, `openai_client.py`), `api/collage/plans.php` (research runs, plan list/edit/approve/reject/delete/restore, estimates, budget checks), pages Trend Research and Weekly Niche Plan, Settings dialog.
+  - Astra runs as one background-mode Responses request with the `web_search` tool and a strict JSON schema. Plans whose evidence links are not among the sources the search tool returned are discarded. Duplicate niches and designs (last 90 days) are skipped.
+  - Astra's text cost excludes per-call web search fees; the call count is recorded in `ai_usage.tool_calls`.
+  - Approving a plan creates one `sunburst` job per collage (state `Sunburst Queued`, unique idempotency key). Nothing consumes them until step 4.
+  - Verified here: planning logic, adapter retry rules, cost maths, frontend build. Not verified here: PHP (no runtime), SQL against PostgreSQL, a real OpenAI call.
 - Step 2 done: `api/collage/schema.php` (tables, defaults), `api/collage.php` (bootstrap, settings, prices, audit), sidebar group, access ids, status page. Not yet run against a database.
