@@ -17,6 +17,9 @@ services:
       # Print Ready → "Run QA" (PhotoCraft QA API). Key lives in ./.env only.
       - PHOTOCRAFT_QA_URL=${PHOTOCRAFT_QA_URL:-https://photocraft.31-97-110-197.sslip.io/qa-test/api/v1/qa/print-ready}
       - PHOTOCRAFT_QA_KEY=${PHOTOCRAFT_QA_KEY:-}
+      # AI Artwork Generation. Server-side only; api/collage.php reports just
+      # whether it is set. Put the value in ./.env, never in this file.
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
     env_file:
       - /root/decoinks/backend/.env
     networks:
