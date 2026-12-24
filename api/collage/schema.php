@@ -289,6 +289,8 @@ function initCollageSchema(PDO $db): void {
     $db->exec("ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS tool_calls INTEGER NOT NULL DEFAULT 0");
     $db->exec("ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS text_cached_tokens BIGINT NOT NULL DEFAULT 0");
     $db->exec("ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS text_out_tokens BIGINT NOT NULL DEFAULT 0");
+    // Crop geometry and checks for a cropped artwork (cell, content and crop boxes, flags, options used).
+    $db->exec("ALTER TABLE ai_files ADD COLUMN IF NOT EXISTS meta JSONB NULL");
     // FALSE means a price was missing when this usage was recorded; cost_usd is then a lower bound.
     $db->exec("ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS priced BOOLEAN NOT NULL DEFAULT TRUE");
 
@@ -325,6 +327,8 @@ function collageSeedDefaults(PDO $db): void {
         'queue' => ['concurrency' => 2, 'batch_size' => 20, 'max_attempts' => 5, 'backoff_base_seconds' => 60, 'backoff_max_seconds' => 3600, 'poll_seconds' => 60],
         'budget' => ['daily_usd' => 0, 'monthly_usd' => 0, 'per_job_usd' => 0, 'enforce' => true], // 0 = no limit
         'upscale' => ['enabled' => true, 'engine' => 'real-esrgan'],
+        // Collage cropping (collage-worker/worker/cropping.py). Fractions are of one grid cell.
+        'crop' => ['bg_tolerance' => 24, 'search_pct' => 0.12, 'padding_pct' => 0.04, 'min_fill' => 0.004, 'center_tolerance' => 0.25],
         // Astra research: how far back it looks, how many plans per run, reasoning effort.
         'astra' => ['reasoning_effort' => 'high', 'max_plans_per_run' => 10, 'dedupe_days' => 90, 'poll_seconds' => 15, 'timeout_minutes' => 30],
         // Manual image-output token estimates, keyed "model|quality|size". Used for cost

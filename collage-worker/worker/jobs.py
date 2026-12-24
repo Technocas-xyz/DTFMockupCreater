@@ -144,6 +144,9 @@ def record_image_usage(cur, job_id: int, role: str, model: str, *, mode: str, cu
     return cost, priced
 
 
+PLAN_PROGRESS = ["Sunburst Queued", "Sunburst Processing", "Sunburst Completed", "Cropping", "Cropped"]
+
+
 def refresh_plan_status(cur, plan_id: int | None) -> None:
     """Derive a plan's status from the newest Sunburst job of each of its collages."""
     if not plan_id:
@@ -157,13 +160,10 @@ def refresh_plan_status(cur, plan_id: int | None) -> None:
         return
     if any(s in ("Failed", "Manual Review Required") for s in states):
         status = "Manual Review Required"
-    elif all(s == "Sunburst Completed" for s in states):
-        status = "Sunburst Completed"
-    elif any(s == "Sunburst Processing" for s in states):
-        status = "Sunburst Processing"
     else:
-        status = "Sunburst Queued"
+        # The plan is as far along as its least advanced collage.
+        known = [s for s in states if s in PLAN_PROGRESS]
+        status = min(known, key=PLAN_PROGRESS.index) if known else "Sunburst Queued"
     cur.execute(
         "UPDATE ai_plans SET status = %s, updated_at = NOW() WHERE id = %s "
-        "AND status IN ('Sunburst Queued','Sunburst Processing','Sunburst Completed','Manual Review Required') "
-        "AND status <> %s", (status, plan_id, status))
+        "AND status = ANY(%s) AND status <> %s", (status, plan_id, [*PLAN_PROGRESS, "Manual Review Required"], status))

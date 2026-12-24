@@ -135,7 +135,7 @@ if ($action === 'sunburst_retry') {
                 $db->rollBack(); $results[] = ['id' => $id, 'code' => $j['code'], 'ok' => false, 'error' => 'OpenAI may have run this already. Check the dashboard, then retry with confirmation']; continue;
             }
             $active = $db->prepare("SELECT COUNT(*) FROM ai_jobs WHERE board_id = ? AND kind = 'sunburst' AND deleted_at IS NULL
-                                    AND state IN ('Sunburst Queued','Sunburst Processing','Sunburst Completed')");
+                                    AND state IN ('Sunburst Queued','Sunburst Processing','Sunburst Completed','Cropping','Cropped')");
             $active->execute([$j['board_id']]);
             if ((int)$active->fetchColumn() > 0) {
                 $db->rollBack(); $results[] = ['id' => $id, 'code' => $j['code'], 'ok' => false, 'error' => 'This collage already has an active or completed job']; continue;

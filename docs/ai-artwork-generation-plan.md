@@ -148,6 +148,14 @@ Every queue gets search, filters, sorting, pagination, bulk selection, retry, de
 
 ## 14. Progress
 
+- Step 5 done (verified offline): `collage-worker/worker/cropping.py` (image logic), `crop_stage.py` (worker stage), `api/collage/crops.php`, crop review in the Collage Generation preview panel.
+  - Job states: `Sunburst Completed` → `Cropping` → `Cropped` | `Manual Review Required`. Artwork stages: `Cropped`, `Manual Review Required`, `Excluded` (operator).
+  - Geometry: the plan's grid, then each inner boundary moves to the middle of the nearest blank gutter (within `crop.search_pct` of a cell), so a drifted grid still crops cleanly.
+  - Checks per cell: `empty`, `clipped_<side>` (touches the sheet edge), `overlap_<side>` (runs into a neighbour), `off_center` (warning only). Collage checks: found count vs expected, returned image aspect vs requested size, checksum of the stored collage.
+  - A suspect grid (wrong aspect, or more than half the cells bad) sends every artwork to review. An otherwise sound collage with empty cells goes to review as a collage, but its clean crops stay `Cropped`.
+  - Crops are cut from the original pixels (no resize, lossless PNG, alpha kept) and saved as `crops/<AWG>-<sha10>.png` with a WebP preview. `ai_files` row: role `sunburst_crop`, `parent_file_id` = the collage, `meta` = cell / content / crop boxes, flags, options. Re-crops add versions; old ones stay.
+  - Re-crop (optional padding / background tolerance) is refused once any artwork of that collage is in Flare.
+  - Verified here: 24 image checks on synthetic collages (drift, empty, overlap, clipped, off-centre, 24-grid, partial grid, wrong size, off-white noisy background, transparency), 21 database checks (storage, hashes, pixel identity, versions, override, Flare lock, crash recovery, corrupted file), and every crops.php statement.
 - Step 4 done (code complete, needs a live run): `collage-worker/worker/sunburst.py`, `storage.py`, `imaging.py`, `api/collage/sunburst.php`, Collage Generation page with zoomable/fullscreen preview.
   - Queued jobs are grouped (same model, up to `queue.batch_size`) into one JSONL file → `POST /v1/files` → `POST /v1/batches` (`/v1/images/generations`, 24h). At most `queue.concurrency` batches in flight.
   - Request body: model, prompt, size, quality, `n: 1`, `output_format: png`, `background: opaque`. Size is checked against the documented limits (multiples of 16, ≤3840 edge, 1:3–3:1, 655,360–8,294,400 px) before sending.

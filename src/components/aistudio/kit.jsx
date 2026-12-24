@@ -9,6 +9,9 @@ const STATUS_TONE = {
   'Astra Queued': 'wait',
   'Astra Processing': 'busy',
   'Astra Completed': 'ok',
+  Cropping: 'busy',
+  Cropped: 'ok',
+  Excluded: 'bad',
   Completed: 'ok',
 };
 

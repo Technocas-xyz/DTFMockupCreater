@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { collageApi, seconds, usd, useFileUrl, when } from './api';
 import ImageViewer from './ImageViewer';
-import { Notice, Pager, StatusPill, useDebounced } from './kit';
+import { Modal, Notice, Pager, StatusPill, useDebounced } from './kit';
 
-const ACTIVE = ['Sunburst Queued', 'Sunburst Processing'];
+const ACTIVE = ['Sunburst Queued', 'Sunburst Processing', 'Sunburst Completed', 'Cropping'];
 const SORTS = [['created', 'Newest'], ['code', 'Job ID'], ['niche', 'Niche'], ['state', 'Status'], ['cost', 'Cost'], ['duration', 'Processing time']];
 
 function summarize(results, verb) {
@@ -209,13 +209,119 @@ export default function CollageGeneration({ boot }) {
       <aside className="ais-side">
         <h2 className="ais-section">Preview &amp; Details</h2>
         {!activeId && <p className="ais-muted">Select a collage to preview it.</p>}
-        {detail && <JobPanel detail={detail} fileUrl={fileUrl} />}
+        {detail && <JobPanel detail={detail} fileUrl={fileUrl} can={can} onNotice={setNotice}
+          onChanged={() => { load(true); openJob(detail.job.id); }} />}
       </aside>
     </div>
   );
 }
 
-function JobPanel({ detail, fileUrl }) {
+const FLAG_TEXT = {
+  empty: 'Empty cell', off_center: 'Off centre',
+  clipped_left: 'Cut off at left', clipped_right: 'Cut off at right', clipped_top: 'Cut off at top', clipped_bottom: 'Cut off at bottom',
+  overlap_left: 'Runs into left cell', overlap_right: 'Runs into right cell', overlap_top: 'Runs into cell above', overlap_bottom: 'Runs into cell below',
+};
+const flagText = (f) => FLAG_TEXT[f] || f;
+
+function CropReview({ job, fileUrl, can, onChanged, onNotice }) {
+  const [items, setItems] = useState(null);
+  const [view, setView] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [opts, setOpts] = useState({ padding_pct: '', bg_tolerance: '' });
+
+  const load = useCallback(async () => {
+    try { setItems((await collageApi(`action=crops&job=${job.id}`)).items); } catch (e) { onNotice({ kind: 'error', text: e.message }); }
+  }, [job.id, onNotice]);
+  useEffect(() => { load(); }, [load, job.state]);
+
+  const review = async (ids, decision) => {
+    const note = decision === 'exclude' ? window.prompt('Why exclude? (optional)') : '';
+    if (note === null) return;
+    setBusy(true);
+    try {
+      const res = await collageApi('action=artwork_review', { ids, decision, note });
+      const bad = res.results.filter((r) => !r.ok);
+      onNotice(bad.length ? { kind: 'error', text: bad.map((r) => `${r.code || r.id}: ${r.error}`).join('. ') } : { kind: 'ok', text: `${ids.length} artwork(s) ${decision}ed` });
+      await load();
+    } catch (e) { onNotice({ kind: 'error', text: e.message }); } finally { setBusy(false); }
+  };
+  const recrop = async () => {
+    const options = {};
+    if (opts.padding_pct !== '') options.padding_pct = Number(opts.padding_pct) / 100;
+    if (opts.bg_tolerance !== '') options.bg_tolerance = Number(opts.bg_tolerance);
+    setBusy(true);
+    try {
+      const res = await collageApi('action=crop_rerun', { ids: [job.id], options });
+      const r = res.results[0];
+      onNotice(r.ok ? { kind: 'ok', text: 'Re-crop queued. Earlier crops are kept as older versions.' } : { kind: 'error', text: r.error });
+      onChanged();
+    } catch (e) { onNotice({ kind: 'error', text: e.message }); } finally { setBusy(false); }
+  };
+
+  if (!items) return <p className="ais-muted">Loading crops…</p>;
+  const cropped = items.filter((a) => a.crop_id);
+  if (!cropped.length && !['Cropped', 'Manual Review Required'].includes(job.state)) {
+    return <p className="ais-muted">Crops appear here after the collage is generated.</p>;
+  }
+  const flagged = items.filter((a) => a.stage === 'Manual Review Required');
+  const canRecrop = can.write && ['Cropped', 'Manual Review Required'].includes(job.state);
+
+  return (
+    <div>
+      <p className="ais-muted">
+        {cropped.length} of {items.length} cropped · {items.filter((a) => a.stage === 'Cropped').length} ready ·{' '}
+        {flagged.length} need review · {items.filter((a) => a.stage === 'Excluded').length} excluded
+      </p>
+      <div className="ais-crops">
+        {items.map((a) => (
+          <div key={a.id} className={`ais-crop ais-crop-${a.stage === 'Cropped' ? 'ok' : a.stage === 'Excluded' ? 'off' : a.stage === 'Manual Review Required' ? 'bad' : 'wait'}`}
+            onClick={() => a.crop_id && setView(a)} title={a.name}>
+            {a.thumb_id ? <img src={fileUrl(a.thumb_id)} alt={a.code} loading="lazy" /> : <div className="ais-thumb-empty ais-crop-empty">{a.cell_index}</div>}
+            <div className="ais-crop-cap"><strong>{a.cell_index}. {a.code}</strong></div>
+            {(a.flags || []).length > 0 && <div className="ais-crop-flags">{a.flags.map(flagText).join(', ')}</div>}
+          </div>
+        ))}
+      </div>
+      {can.write && flagged.length > 0 && (
+        <div className="ais-actions">
+          <button className="ais-btn" disabled={busy} onClick={() => review(flagged.filter((a) => a.crop_id).map((a) => a.id), 'accept')}>Accept all flagged with a crop</button>
+        </div>
+      )}
+      {canRecrop && (
+        <div className="ais-form ais-form-row">
+          <label>Padding %<input type="number" min={0} max={25} step={1} placeholder="4" value={opts.padding_pct} onChange={(e) => setOpts({ ...opts, padding_pct: e.target.value })} /></label>
+          <label>Background tolerance<input type="number" min={4} max={120} placeholder="24" value={opts.bg_tolerance} onChange={(e) => setOpts({ ...opts, bg_tolerance: e.target.value })} /></label>
+          <button className="ais-btn" disabled={busy} onClick={recrop}>Re-crop</button>
+        </div>
+      )}
+
+      {view && (
+        <Modal title={`${view.code} · cell ${view.cell_index}`} onClose={() => setView(null)} wide>
+          <ImageViewer src={fileUrl(view.crop_id)} alt={view.code} height={460} />
+          <dl className="ais-dl">
+            <dt>Artwork</dt><dd>{view.name}</dd>
+            <dt>Status</dt><dd><StatusPill status={view.stage} /></dd>
+            <dt>Checks</dt><dd>{(view.flags || []).length ? view.flags.map(flagText).join(', ') : 'No problems found'}</dd>
+            <dt>Crop</dt><dd>v{view.crop_version} of {view.versions} · {view.width}×{view.height}px · {(view.bytes / 1024).toFixed(0)} KB · from {view.meta?.source_size?.join('×')} collage</dd>
+            <dt>Position</dt><dd>row {view.meta?.row}, column {view.meta?.col} · box {view.meta?.crop_box?.join(', ')}</dd>
+            {view.brief?.text_on_artwork && <><dt>Expected text</dt><dd>“{view.brief.text_on_artwork}”</dd></>}
+            {view.brief?.crop_review && <><dt>Decision</dt><dd>{view.brief.crop_review.decision} by {view.brief.crop_review.by}{view.brief.crop_review.note ? `: ${view.brief.crop_review.note}` : ''}</dd></>}
+          </dl>
+          {can.write && (
+            <div className="ais-actions">
+              {view.stage !== 'Cropped' && <button className="ais-btn ais-primary" disabled={busy} onClick={() => { review([view.id], 'accept'); setView(null); }}>Accept</button>}
+              {view.stage !== 'Excluded' && <button className="ais-btn ais-danger" disabled={busy} onClick={() => { review([view.id], 'exclude'); setView(null); }}>Exclude</button>}
+              {view.stage !== 'Manual Review Required' && <button className="ais-btn" disabled={busy} onClick={() => { review([view.id], 'reopen'); setView(null); }}>Back to review</button>}
+              <a className="ais-btn" href={fileUrl(view.crop_id, true)}>Download</a>
+            </div>
+          )}
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function JobPanel({ detail, fileUrl, can, onChanged, onNotice }) {
   const { job, files, events, usage, artworks } = detail;
   const collage = files.find((f) => f.role === 'sunburst_collage');
   const lastError = [...events].reverse().find((e) => e.level === 'error');
@@ -223,6 +329,9 @@ function JobPanel({ detail, fileUrl }) {
     <div className="ais-panel">
       <ImageViewer src={collage ? fileUrl(collage.id) : null} alt={job.code} height={340} />
       {collage && <p className="ais-muted">Original collage v{collage.version}: {collage.width}×{collage.height}px, {(collage.bytes / 1048576).toFixed(2)} MB. Never modified.</p>}
+
+      <h3>Cropped artworks</h3>
+      <CropReview job={job} fileUrl={fileUrl} can={can} onChanged={onChanged} onNotice={onNotice} />
 
       <h3>Niche information</h3>
       <dl className="ais-dl">
@@ -267,7 +376,7 @@ function JobPanel({ detail, fileUrl }) {
       )}
 
       <h3>Planned artworks ({artworks.length})</h3>
-      <ol className="ais-artworks">{artworks.map((a) => <li key={a.id}><strong>{a.code}</strong> {a.name} <span className="ais-muted">{a.stage}</span></li>)}</ol>
+      <ol className="ais-artworks">{artworks.map((a) => <li key={a.id}><strong>{a.code}</strong> {a.name}</li>)}</ol>
 
       <h3>Prompt</h3>
       <pre className="ais-prompt">{job.request_payload?.prompt}</pre>

@@ -26,7 +26,7 @@ header('Content-Type: application/json');
 
 const COLLAGE_PAGES = ['trend', 'nicheplan', 'collagegen', 'collageproc', 'publishing'];
 const COLLAGE_ROLE_RANK = ['viewer' => 1, 'editor' => 2, 'admin' => 3, 'superadmin' => 4];
-const COLLAGE_SETTING_KEYS = ['models', 'processing', 'sunburst', 'flare', 'grids', 'queue', 'budget', 'upscale', 'astra', 'estimates'];
+const COLLAGE_SETTING_KEYS = ['models', 'processing', 'sunburst', 'flare', 'grids', 'queue', 'budget', 'upscale', 'astra', 'estimates', 'crop'];
 const COLLAGE_TREND_TYPES = ['emerging', 'established', 'seasonal', 'evergreen'];
 const COLLAGE_EDITABLE_PLAN_STATES = ['Awaiting Approval', 'Planned', 'Rejected'];
 const COLLAGE_QUALITIES = ['low', 'medium', 'high', 'auto'];
@@ -207,5 +207,6 @@ if ($action === 'audit') {
 // Astra research runs and plan review. Included here so it shares the helpers above.
 require __DIR__ . '/collage/plans.php';
 require __DIR__ . '/collage/sunburst.php';
+require __DIR__ . '/collage/crops.php';
 
 collageFail(400, 'Unknown action');

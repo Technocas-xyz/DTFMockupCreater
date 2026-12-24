@@ -117,3 +117,12 @@ a.ais-btn { text-decoration: none; display: inline-block; }
 .ais-viewer-full { position: fixed; inset: 0; z-index: 200; background: rgba(15, 23, 42, .92); display: flex; flex-direction: column; }
 .ais-viewer-full .ais-viewer-tools { color: #fff; }
 .ais-viewer-full .ais-viewer-stage { background: transparent; }
+
+.ais-crops { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+.ais-crop { background: #fff; border-radius: 8px; padding: 4px; cursor: pointer; border: 2px solid transparent; font-size: 11px; }
+.ais-crop img, .ais-crop-empty { width: 100%; aspect-ratio: 1; object-fit: contain; display: flex; border-radius: 4px; }
+.ais-crop-ok { border-color: #86efac; }
+.ais-crop-bad { border-color: #fca5a5; }
+.ais-crop-off { opacity: .45; }
+.ais-crop-cap { margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ais-crop-flags { color: #b91c1c; line-height: 1.25; }
