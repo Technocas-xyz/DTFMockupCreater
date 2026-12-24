@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import astra, config, db, jobs
+from . import astra, config, db, jobs, sunburst
 from .jobs import LockLost
 from .openai_client import scrub
 
@@ -34,6 +34,13 @@ def _run_astra(job: dict) -> None:
             log.exception("Could not record the failure for job %s", job["id"])
 
 
+def _run_sunburst() -> None:
+    try:
+        sunburst.tick()
+    except Exception:  # keep the loop alive; the next tick retries from the database state
+        log.exception("Sunburst tick failed")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -42,10 +49,17 @@ def main() -> None:
     log.info("Collage worker %s started", config.WORKER_ID)
 
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="astra")  # Astra runs one at a time
-    astra_future = None
+    sunburst_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sunburst")
+    astra_future = sunburst_future = None
+    try:
+        sunburst.startup_recovery()
+    except Exception:
+        log.exception("Sunburst startup recovery failed; the tables may not exist yet. Open the studio once.")
     while not stop.is_set():
         try:
             HEARTBEAT.write_text(str(int(time.time())))
+            if sunburst_future is None or sunburst_future.done():
+                sunburst_future = sunburst_pool.submit(_run_sunburst)
             if astra_future is None or astra_future.done():
                 with db.tx() as cur:
                     job = jobs.claim(cur, "astra", "Astra Queued", "Astra Processing",
@@ -59,6 +73,7 @@ def main() -> None:
 
     log.info("Shutting down; waiting for the running job to reach a safe point")
     pool.shutdown(wait=True, cancel_futures=True)
+    sunburst_pool.shutdown(wait=True, cancel_futures=True)
 
 
 def healthcheck() -> int:

@@ -94,3 +94,26 @@ td > .ais-pill:first-child, .ais-panel-head .ais-pill { margin-left: 0; }
 .ais-modal-head button { border: 0; background: transparent; font-size: 22px; cursor: pointer; }
 .ais-modal-body { padding: 8px 16px 16px; overflow: auto; }
 .ais-modal-body h3 { margin: 16px 0 6px; font-size: 14px; }
+
+.ais-section { margin: 0; font-size: 16px; color: #1e1b4b; }
+.ais-dim { opacity: .75; }
+.ais-nowrap { white-space: nowrap; }
+.ais-break { word-break: break-all; }
+.ais-thumb { width: 96px; height: 64px; object-fit: contain; background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; display: block; }
+.ais-thumb-empty { display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 12px;
+  background: repeating-linear-gradient(45deg, #f1f5f9, #f1f5f9 6px, #e2e8f0 6px, #e2e8f0 12px); }
+.ais-prompt { white-space: pre-wrap; font-size: 11px; background: #fff; border-radius: 8px; padding: 8px; max-height: 240px; overflow: auto; margin: 0; }
+a.ais-btn { text-decoration: none; display: inline-block; }
+
+.ais-viewer { position: relative; background: #fff; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+.ais-viewer-empty { display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 13px; flex: 1; }
+.ais-viewer-tools { display: flex; align-items: center; gap: 6px; padding: 6px; justify-content: flex-end; font-size: 12px; }
+.ais-viewer-tools button { border: 1px solid #c7cbe8; background: #fff; border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 12px; }
+.ais-viewer-stage { flex: 1; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  background: repeating-conic-gradient(#f1f5f9 0% 25%, #fff 0% 50%) 50% / 16px 16px; }
+.ais-viewer-stage img { max-width: 100%; max-height: 100%; object-fit: contain; transition: transform .08s; user-select: none; }
+.ais-grab { cursor: grab; }
+.ais-grab:active { cursor: grabbing; }
+.ais-viewer-full { position: fixed; inset: 0; z-index: 200; background: rgba(15, 23, 42, .92); display: flex; flex-direction: column; }
+.ais-viewer-full .ais-viewer-tools { color: #fff; }
+.ais-viewer-full .ais-viewer-stage { background: transparent; }

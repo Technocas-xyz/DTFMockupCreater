@@ -1,3 +1,4 @@
+import React from 'react';
 import { detectApiBase } from '../../utils/apiConfig';
 import { authFetch, apiError } from '../../utils/authFetch';
 
@@ -12,6 +13,20 @@ export async function collageApi(query, body) {
   const res = await authFetch(base, `/collage.php?${query}`, options);
   if (!res.ok) throw await apiError(res, 'Request failed');
   return res.json();
+}
+
+let cachedBase = null;
+/** URL of a stored image (ai_files id). <img> cannot send headers, so the session token goes in the query. */
+export function useFileUrl() {
+  const [base, setBase] = React.useState(cachedBase);
+  React.useEffect(() => {
+    if (!cachedBase) detectApiBase().then((b) => { cachedBase = b; setBase(b); });
+  }, []);
+  return React.useCallback((fileId, download = false) => {
+    if (!fileId || !base) return null;
+    const token = encodeURIComponent(localStorage.getItem('auth_token') || '');
+    return `${base}/collage.php?action=file&id=${fileId}&token=${token}${download ? '&download=1' : ''}`;
+  }, [base]);
 }
 
 export function usd(value, digits = 2) {

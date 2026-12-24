@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { collageApi } from './api';
+import CollageGeneration from './CollageGeneration';
 import NichePlan from './NichePlan';
 import SettingsModal from './SettingsModal';
 import TrendResearch from './TrendResearch';
@@ -15,7 +16,6 @@ const TITLES = {
 
 // Pages not built yet. Order is in docs/ai-artwork-generation-plan.md.
 const BUILD_STEP = {
-  collagegen: 'Steps 4 and 6: Sunburst and Flare queues',
   collageproc: 'Step 7: final extraction and processing',
   publishing: 'Step 7: publishing',
 };
@@ -69,7 +69,7 @@ export default function AIStudioPage({ page, onNavigate }) {
   useEffect(() => { load(); }, [load]);
 
   const { loading, error, data } = state;
-  const built = page === 'trend' || page === 'nicheplan';
+  const built = ['trend', 'nicheplan', 'collagegen'].includes(page);
 
   return (
     <div className="ais-page">
@@ -84,6 +84,7 @@ export default function AIStudioPage({ page, onNavigate }) {
 
       {data && page === 'trend' && <TrendResearch boot={data} onGoToPlans={() => onNavigate?.('nicheplan')} />}
       {data && page === 'nicheplan' && <NichePlan boot={data} onOpenSettings={() => setShowSettings(true)} />}
+      {data && page === 'collagegen' && <CollageGeneration boot={data} />}
       {data && !built && (
         <>
           <SetupStatus data={data} />

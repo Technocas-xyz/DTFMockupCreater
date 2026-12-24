@@ -206,5 +206,6 @@ if ($action === 'audit') {
 
 // Astra research runs and plan review. Included here so it shares the helpers above.
 require __DIR__ . '/collage/plans.php';
+require __DIR__ . '/collage/sunburst.php';
 
 collageFail(400, 'Unknown action');

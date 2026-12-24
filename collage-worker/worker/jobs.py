@@ -11,7 +11,7 @@ _FIELDS = {
     "model", "requested_model", "quality", "size", "submission_state", "openai_batch_id",
     "openai_file_id", "openai_request_id", "attempts", "next_attempt_at", "locked_by",
     "locked_until", "estimated_cost_usd", "actual_cost_usd", "review_reason",
-    "submitted_at", "completed_at", "duration_ms", "request_payload",
+    "submitted_at", "completed_at", "duration_ms", "request_payload", "batch_id", "custom_id",
 }
 
 
@@ -122,3 +122,48 @@ def record_text_usage(cur, job_id: int, role: str, model: str, *, input_tokens: 
          cached, output_tokens, cost, priced, tool_calls, duration_ms, is_test),
     )
     return cost
+
+
+def image_cost(p: dict[str, Decimal], text_in: int, image_in: int, image_out: int):
+    """Cost in USD of an image request and whether every needed price was known."""
+    needed = [("text_in", text_in), ("image_in", image_in), ("image_out", image_out)]
+    priced = all(m in p for m, n in needed if n > 0)
+    cost = sum((p.get(m, Decimal(0)) * n for m, n in needed), Decimal(0)) / Decimal(1_000_000)
+    return cost, priced
+
+
+def record_image_usage(cur, job_id: int, role: str, model: str, *, mode: str, custom_id: str | None,
+                       text_in: int, image_in: int, image_out: int, duration_ms: int | None,
+                       is_test: bool = False) -> tuple[Decimal, bool]:
+    cost, priced = image_cost(prices(cur, model, mode), text_in, image_in, image_out)
+    cur.execute(
+        "INSERT INTO ai_usage (job_id, role, model, mode, custom_id, text_in_tokens, image_in_tokens, "
+        "image_out_tokens, cost_usd, priced, duration_ms, is_test) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (job_id, role, model, mode, custom_id, text_in, image_in, image_out, cost, priced, duration_ms, is_test),
+    )
+    return cost, priced
+
+
+def refresh_plan_status(cur, plan_id: int | None) -> None:
+    """Derive a plan's status from the newest Sunburst job of each of its collages."""
+    if not plan_id:
+        return
+    cur.execute(
+        "SELECT DISTINCT ON (board_id) state FROM ai_jobs "
+        "WHERE plan_id = %s AND kind = 'sunburst' AND deleted_at IS NULL ORDER BY board_id, id DESC",
+        (plan_id,))
+    states = [r["state"] for r in cur.fetchall()]
+    if not states:
+        return
+    if any(s in ("Failed", "Manual Review Required") for s in states):
+        status = "Manual Review Required"
+    elif all(s == "Sunburst Completed" for s in states):
+        status = "Sunburst Completed"
+    elif any(s == "Sunburst Processing" for s in states):
+        status = "Sunburst Processing"
+    else:
+        status = "Sunburst Queued"
+    cur.execute(
+        "UPDATE ai_plans SET status = %s, updated_at = NOW() WHERE id = %s "
+        "AND status IN ('Sunburst Queued','Sunburst Processing','Sunburst Completed','Manual Review Required') "
+        "AND status <> %s", (status, plan_id, status))

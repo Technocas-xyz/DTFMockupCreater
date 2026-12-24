@@ -6,6 +6,8 @@ services:
     volumes:
       - garment-data:/var/www/html/api/garment-data
       - vault-index:/var/lib/dtf-vault
+      # Generated collages, written by collage-worker. Read-only here: the app only serves them.
+      - collage-data:/var/lib/collage-data:ro
     environment:
       - DB_SCHEMA=dtf
       # Required so api/auth.php?action=sso can validate the X-DECOINKS-SSO-SECRET

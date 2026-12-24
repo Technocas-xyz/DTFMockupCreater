@@ -7,7 +7,7 @@ function initCollageSchema(PDO $db): void {
     static $done = false;
     if ($done) return;
 
-    foreach (['ai_plan_seq' => 'PLN', 'ai_job_seq' => 'JOB', 'ai_artwork_seq' => 'AWG'] as $seq => $_) {
+    foreach (['ai_plan_seq' => 'PLN', 'ai_job_seq' => 'JOB', 'ai_artwork_seq' => 'AWG', 'ai_batch_seq' => 'BAT'] as $seq => $_) {
         $db->exec("CREATE SEQUENCE IF NOT EXISTS $seq START 1");
     }
 
@@ -245,6 +245,42 @@ function initCollageSchema(PDO $db): void {
     )");
     $db->exec("CREATE INDEX IF NOT EXISTS ix_ai_audit_at ON ai_audit_log(at DESC)");
 
+    // One OpenAI Batch = one input file = one model. Many jobs share a batch.
+    // idempotency_key is sent to OpenAI as batch metadata so a batch whose
+    // creation reply was lost can be found again instead of being created twice.
+    $db->exec("CREATE TABLE IF NOT EXISTS ai_batches (
+        id BIGSERIAL PRIMARY KEY,
+        code VARCHAR(20) NOT NULL UNIQUE DEFAULT ('BAT-' || lpad(nextval('ai_batch_seq')::text, 6, '0')),
+        idempotency_key VARCHAR(120) NOT NULL UNIQUE,
+        kind VARCHAR(20) NOT NULL DEFAULT 'sunburst',
+        model VARCHAR(120) NOT NULL,
+        endpoint VARCHAR(60) NOT NULL,
+        state VARCHAR(20) NOT NULL DEFAULT 'Preparing'
+            CHECK (state IN ('Preparing','Submitting','Submitted','Completed','Failed','Manual Review')),
+        submission_state VARCHAR(20) NOT NULL DEFAULT 'preparing'
+            CHECK (submission_state IN ('preparing','submitting','uncertain','submitted')),
+        openai_batch_id VARCHAR(80) NULL,
+        openai_file_id VARCHAR(80) NULL,
+        output_file_id VARCHAR(80) NULL,
+        error_file_id VARCHAR(80) NULL,
+        openai_status VARCHAR(30) NULL,
+        input_rel_path TEXT NULL,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        completed_count INTEGER NOT NULL DEFAULT 0,
+        failed_count INTEGER NOT NULL DEFAULT 0,
+        checks INTEGER NOT NULL DEFAULT 0,
+        next_poll_at TIMESTAMPTZ NULL,
+        submitted_at TIMESTAMPTZ NULL,
+        completed_at TIMESTAMPTZ NULL,
+        last_error TEXT NULL,
+        is_test BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )");
+    $db->exec("CREATE INDEX IF NOT EXISTS ix_ai_batches_state ON ai_batches(state, next_poll_at)");
+    $db->exec("ALTER TABLE ai_jobs ADD COLUMN IF NOT EXISTS batch_id BIGINT NULL REFERENCES ai_batches(id) ON DELETE SET NULL");
+    $db->exec("CREATE INDEX IF NOT EXISTS ix_ai_jobs_batch_id ON ai_jobs(batch_id)");
+
     // Columns added after the first release. ADD COLUMN IF NOT EXISTS keeps
     // servers that already created the tables in step with fresh installs.
     $db->exec("ALTER TABLE ai_plans ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{}'::jsonb");
@@ -285,7 +321,8 @@ function collageSeedDefaults(PDO $db): void {
             '16' => ['cols' => 4, 'rows' => 4, 'size' => '1024x1024'],
             '24' => ['cols' => 6, 'rows' => 4, 'size' => '1536x1024'],
         ],
-        'queue' => ['concurrency' => 2, 'max_attempts' => 5, 'backoff_base_seconds' => 60, 'backoff_max_seconds' => 3600, 'poll_seconds' => 60],
+        // concurrency = batches in flight at once; batch_size = collages per batch.
+        'queue' => ['concurrency' => 2, 'batch_size' => 20, 'max_attempts' => 5, 'backoff_base_seconds' => 60, 'backoff_max_seconds' => 3600, 'poll_seconds' => 60],
         'budget' => ['daily_usd' => 0, 'monthly_usd' => 0, 'per_job_usd' => 0, 'enforce' => true], // 0 = no limit
         'upscale' => ['enabled' => true, 'engine' => 'real-esrgan'],
         // Astra research: how far back it looks, how many plans per run, reasoning effort.

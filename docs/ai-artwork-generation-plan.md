@@ -148,6 +148,16 @@ Every queue gets search, filters, sorting, pagination, bulk selection, retry, de
 
 ## 14. Progress
 
+- Step 4 done (code complete, needs a live run): `collage-worker/worker/sunburst.py`, `storage.py`, `imaging.py`, `api/collage/sunburst.php`, Collage Generation page with zoomable/fullscreen preview.
+  - Queued jobs are grouped (same model, up to `queue.batch_size`) into one JSONL file → `POST /v1/files` → `POST /v1/batches` (`/v1/images/generations`, 24h). At most `queue.concurrency` batches in flight.
+  - Request body: model, prompt, size, quality, `n: 1`, `output_format: png`, `background: opaque`. Size is checked against the documented limits (multiples of 16, ≤3840 edge, 1:3–3:1, 655,360–8,294,400 px) before sending.
+  - The batch carries `metadata.submission_key`. If the create reply is lost, the worker lists batches and adopts the match; after 4 checks with no match the jobs go to Manual Review and are never recreated.
+  - Results are mapped by `custom_id` (= job code). Each line is stored once (job must still be `Sunburst Processing`). Expired / rate-limited / server-error requests are re-queued with exponential backoff up to `queue.max_attempts`; moderation and other request errors fail without retry.
+  - Original collage stored as `gallery/collages/<PLAN>/<JOB>/sunburst-collage-v<N>.png` plus a WebP preview; `ai_files` keeps sha256, size and dimensions. Files are never overwritten.
+  - Cost per collage = configured batch prices × text/image input and image output tokens from the response `usage`.
+  - Daily / monthly budgets are checked before each batch; per-collage limit per job.
+  - Retry creates a new regeneration job (`is_regeneration`, `parent_job_id`); the failed job is kept.
+  - Verified here: 30 worker scenarios against real PostgreSQL with a simulated OpenAI, and every SQL statement in plans.php / sunburst.php. Not verified: PHP runtime, a real OpenAI batch.
 - Step 3 done (code complete, needs a live run): `collage-worker/` (Python worker, `planning.py`, `astra.py`, `openai_client.py`), `api/collage/plans.php` (research runs, plan list/edit/approve/reject/delete/restore, estimates, budget checks), pages Trend Research and Weekly Niche Plan, Settings dialog.
   - Astra runs as one background-mode Responses request with the `web_search` tool and a strict JSON schema. Plans whose evidence links are not among the sources the search tool returned are discarded. Duplicate niches and designs (last 90 days) are skipped.
   - Astra's text cost excludes per-call web search fees; the call count is recorded in `ai_usage.tool_calls`.

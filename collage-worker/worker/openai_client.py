@@ -9,6 +9,7 @@ Retry rules exist to protect against paying twice:
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 
@@ -97,6 +98,49 @@ class OpenAIClient:
                 last = str(exc)
             time.sleep(min(2 ** n, 20))
         raise OpenAIError(f"OpenAI did not answer: {last}")
+
+    def upload_file(self, path: str, purpose: str = "batch", attempts: int = 3) -> dict:
+        """Upload a file. Creating a file costs nothing, so retrying is safe."""
+        last = "unknown error"
+        for n in range(attempts):
+            try:
+                with open(path, "rb") as fh:
+                    resp = self.http.post(
+                        f"{self.base}/files", data={"purpose": purpose},
+                        files={"file": (os.path.basename(path), fh, "application/jsonl")},
+                        timeout=httpx.Timeout(300.0, connect=15.0))
+                if resp.status_code < 300:
+                    return resp.json()
+                last = self._message(resp)
+                if resp.status_code < 500 and resp.status_code != 429:
+                    raise Rejected(last, resp.status_code)
+            except httpx.HTTPError as exc:
+                last = str(exc)
+            time.sleep(min(2 ** (n + 1), 30))
+        raise OpenAIError(f"File upload failed: {last}")
+
+    def download(self, path: str, dest: str, attempts: int = 4) -> None:
+        """Stream a (possibly large) file to disk, replacing dest only when complete."""
+        last = "unknown error"
+        part = f"{dest}.part"
+        for n in range(attempts):
+            try:
+                with self.http.stream("GET", f"{self.base}{path}", timeout=httpx.Timeout(600.0, connect=15.0)) as resp:
+                    if resp.status_code >= 300:
+                        resp.read()
+                        last = self._message(resp)
+                        if resp.status_code < 500 and resp.status_code != 429:
+                            raise Rejected(last, resp.status_code)
+                    else:
+                        with open(part, "wb") as fh:
+                            for chunk in resp.iter_bytes(1 << 20):
+                                fh.write(chunk)
+                        os.replace(part, dest)
+                        return
+            except httpx.HTTPError as exc:
+                last = str(exc)
+            time.sleep(min(2 ** (n + 1), 30))
+        raise OpenAIError(f"Download failed: {last}")
 
     def post_simple(self, path: str) -> dict:
         """Idempotent action such as cancel."""
