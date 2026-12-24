@@ -49,6 +49,7 @@ td > .ais-pill:first-child, .ais-panel-head .ais-pill { margin-left: 0; }
 .ais-muted { color: #64748b; font-size: 12px; }
 .ais-error { color: #b91c1c; }
 .ais-ok { color: #166534; }
+.ais-reason { font-size: 12px; max-width: 360px; white-space: normal; margin-top: 4px; }
 .ais-warn { color: #92400e; font-size: 12px; }
 .ais-note { color: #64748b; font-size: 12px; margin: 6px 0; }
 

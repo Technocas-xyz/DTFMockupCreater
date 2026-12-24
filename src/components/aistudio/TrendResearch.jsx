@@ -4,6 +4,14 @@ import { Notice, StatusPill } from './kit';
 
 const ACTIVE = ['Astra Queued', 'Astra Processing'];
 
+// The newest error recorded for a run that did not finish, so the reason is
+// visible in the table without opening the log.
+function failureOf(run) {
+  if (!['Failed', 'Manual Review Required'].includes(run.state)) return '';
+  const e = [...(run.events || [])].reverse().find((x) => x.level === 'error');
+  return e ? e.message : '';
+}
+
 function RunLog({ run }) {
   return (
     <ul className="ais-log">
@@ -173,7 +181,11 @@ export default function TrendResearch({ boot, onGoToPlans }) {
                   <td>{when(r.created_at)}</td>
                   <td>{r.created_by_name}</td>
                   <td className="ais-clip" title={r.request_payload?.focus}>{r.request_payload?.plan_count} plan(s){r.request_payload?.focus ? ` · ${r.request_payload.focus}` : ''}</td>
-                  <td><StatusPill status={r.state} />{r.review_reason && <div className="ais-muted">{r.review_reason}</div>}</td>
+                  <td>
+                    <StatusPill status={r.state} />
+                    {failureOf(r) && <div className="ais-error ais-reason">{failureOf(r)}</div>}
+                    {!failureOf(r) && r.review_reason && <div className="ais-muted">{r.review_reason}</div>}
+                  </td>
                   <td>{r.plans_created}</td>
                   <td>{r.web_searches}</td>
                   <td>{r.actual_cost_usd != null ? usd(r.actual_cost_usd, 4) : ''}{r.priced === false && <span className="ais-pill ais-tone-warn" title="A price was missing, so the cost is a lower bound">price not set</span>}</td>
