@@ -115,6 +115,7 @@ if ($action === 'sunburst_retry') {
     $in = collageBody();
     $ids = collageIds($in);
     $confirmUncertain = !empty($in['confirm_uncertain']);
+    $regenerate = !empty($in['regenerate']);
     $settings = collageLoadSettings($db);
     $eff = collageEffectiveModel($settings, collageLoadCaps($db), 'sunburst');
     if (!$eff['model']) collageFail(409, $eff['error']);
@@ -129,6 +130,14 @@ if ($action === 'sunburst_retry') {
             if (!$j || $j['deleted_at']) { $db->rollBack(); $results[] = ['id' => $id, 'ok' => false, 'error' => 'Job not found']; continue; }
             if (!in_array($j['state'], COLLAGE_SB_RETRYABLE, true)) {
                 $db->rollBack(); $results[] = ['id' => $id, 'code' => $j['code'], 'ok' => false, 'error' => "Only failed or review jobs can be retried (status: {$j['state']})"]; continue;
+            }
+            // A collage that was generated and stored only needs re-cropping, which is free.
+            // Paying for a new image must be asked for explicitly.
+            $has = $db->prepare("SELECT COUNT(*) FROM ai_files WHERE job_id = ? AND role = 'sunburst_collage'");
+            $has->execute([$id]);
+            if ((int)$has->fetchColumn() > 0 && !$regenerate) {
+                $db->rollBack(); $results[] = ['id' => $id, 'code' => $j['code'], 'ok' => false, 'has_collage' => true,
+                    'error' => 'The collage was generated; use Re-crop (free). Choose Regenerate only if you want a new paid image']; continue;
             }
             // A submission that may have reached OpenAI is only retried once someone has checked.
             if ($j['submission_state'] === 'uncertain' && !$confirmUncertain) {

@@ -125,9 +125,19 @@ export default function CollageGeneration({ boot }) {
     } catch (e) { setNotice({ kind: 'error', text: e.message }); } finally { setBusy(false); }
   };
 
+  // Failed before an image existed: generate again (paid). Collages that were generated are
+  // refused by the server unless regenerate is set, so a cropping problem never costs a new image.
   const retry = (list) => {
-    if (window.confirm(`Generate ${list.length} collage(s) again? Each retry is a new paid request.`)) act('sunburst_retry', list, 'queued again');
+    if (window.confirm(`Generate ${list.length} collage(s) again? Each one is a new paid request. Collages that were already generated are skipped; use Re-crop for those.`)) {
+      act('sunburst_retry', list, 'queued again');
+    }
   };
+  const regenerate = (id) => {
+    if (window.confirm('Pay for a NEW image for this collage? The current image and its crops are kept. If only the cropping failed, use Re-crop instead (free).')) {
+      act('sunburst_retry', [id], 'queued for a new image', { regenerate: true });
+    }
+  };
+  const recrop = (id) => act('crop_rerun', [id], 'queued for re-cropping (no charge)');
 
   const eff = boot?.effective?.sunburst;
   const counts = data.counts || {};
@@ -170,7 +180,10 @@ export default function CollageGeneration({ boot }) {
           <strong>{selected.size} selected</strong>
           {!filters.deleted ? (
             <>
-              <button className="ais-btn ais-primary" disabled={!can.write || !selected.size || busy} onClick={() => retry(ids)}>Retry failed</button>
+              <button className="ais-btn ais-primary" disabled={!can.write || !selected.size || busy} onClick={() => retry(ids)}
+                title="Generates again only collages that never produced an image">Retry failed</button>
+              <button className="ais-btn" disabled={!can.write || !selected.size || busy} onClick={() => act('crop_rerun', ids, 'queued for re-cropping (no charge)')}
+                title="Crop stored collages again. No API cost.">Re-crop</button>
               <button className="ais-btn" disabled={!can.write || !selected.size || busy || !boot?.effective?.flare?.model}
                 title="Send the accepted crops of the selected collages to Flare. Crops still in review are left out."
                 onClick={() => sendToFlare(ids, false)}>Send to Flare</button>
@@ -218,7 +231,12 @@ export default function CollageGeneration({ boot }) {
                   <td><Cost row={r} /></td>
                   <td>{seconds(r.duration_ms)}</td>
                   <td onClick={(e) => e.stopPropagation()} className="ais-nowrap">
-                    {['Failed', 'Manual Review Required'].includes(r.state) && can.write && <button className="ais-btn" onClick={() => retry([r.id])}>Retry</button>}
+                    {['Failed', 'Manual Review Required'].includes(r.state) && can.write && (r.collage_id ? (
+                      <>
+                        <button className="ais-btn ais-primary" disabled={busy} onClick={() => recrop(r.id)} title="Crop the stored collage again. No API cost.">Re-crop</button>
+                        <button className="ais-btn" disabled={busy} onClick={() => regenerate(r.id)} title="Generate a new image. Paid.">Regenerate</button>
+                      </>
+                    ) : <button className="ais-btn" disabled={busy} onClick={() => retry([r.id])} title="Generate again. Paid.">Retry</button>)}
                     {r.collage_id && <a className="ais-btn" href={fileUrl(r.collage_id, true)}>Download</a>}
                   </td>
                 </tr>

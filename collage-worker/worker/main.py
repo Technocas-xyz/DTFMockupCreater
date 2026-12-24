@@ -65,6 +65,15 @@ def main() -> None:
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="astra")  # Astra runs one at a time
     sunburst_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sunburst")
     crop_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="crop")  # CPU work, kept to one thread
+    # Wait for the base tables, then make sure later columns exist before doing any work.
+    while not stop.is_set():
+        try:
+            if db.ensure_schema():
+                break
+            log.warning("AI tables not found yet; open the AI Artwork Studio once so they are created")
+        except Exception:
+            log.exception("Schema check failed; retrying")
+        stop.wait(30)
     flare_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="flare")
     astra_future = sunburst_future = crop_future = flare_future = None
     for stage in (sunburst, flare):
