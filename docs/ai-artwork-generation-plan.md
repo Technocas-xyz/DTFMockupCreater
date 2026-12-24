@@ -148,6 +148,17 @@ Every queue gets search, filters, sorting, pagination, bulk selection, retry, de
 
 ## 14. Progress
 
+- Step 6 done (verified offline, needs a live run): `collage-worker/worker/batching.py` (Batch logic shared with Sunburst), `flare.py`, `api/collage/flare.php`, Flare Redraw Queue and Flare preview on the Collage Generation page.
+  - Endpoint `/v1/images/edits` in Batch. Body: model, prompt, `images` (each crop as a PNG base64 data URL, in fixed order), size, quality, `n: 1`, png, opaque. References are read from disk and checked against their recorded sha256 before sending; a changed file sends the job to review. Batches are capped at 180 MB (OpenAI limit 200 MB).
+  - Model: the configured Flare model if Batch-capable, else its fallback (2.6 → 2.5 today).
+  - Grouping per source collage: accepted crops (`Cropped`) in cell order, chunks of `flare.group_size` (8). 16 → 8+8, 24 → 8+8+8, 12 → 8+4. A short group uses the grid for its size and the prompt tells the model to leave the spare cells empty. Individual mode: one design per request (`flare_single`, 1920x1920).
+  - Default grids per group size (1–8) are in `flare.py DEFAULT_GRIDS`, overridable with `flare.grids`; all within 2560x1440 worth of pixels.
+  - Traceability: `request_payload.sources` (position, artwork, crop file id, sha256), one `flare_reference` file row per source pointing at the exact crop version, and `ai_artwork_links` (source artwork, Flare job, position).
+  - Auto-forward: a collage whose crops are all clean is sent once (`flare.auto_queue`). If any crop is in review it waits, so groups stay whole. Operators can always use Send to Flare / Send individually.
+  - Results: original Flare collage stored as `flare-collage-v<N>.png` + preview; job `Flare Completed`; source artworks `Flare Completed`. Cost includes image input tokens.
+  - Retry creates a new job with the same references and positions (`retry_of`). Delete releases unfinished artworks back to `Cropped`.
+  - Plan status now follows Flare once a collage has Flare jobs.
+  - Verified here: the shared Batch module re-ran all 30 Sunburst scenarios, 21 crop checks and the step 4/5 SQL; 39 Flare checks (grouping 8 / 8+4 / 7 with an empty cell / individual, review gate, no double send, edits batch content, byte-identical references, results, cost, tampered reference, sizes); every flare.php statement.
 - Step 5 done (verified offline): `collage-worker/worker/cropping.py` (image logic), `crop_stage.py` (worker stage), `api/collage/crops.php`, crop review in the Collage Generation preview panel.
   - Job states: `Sunburst Completed` → `Cropping` → `Cropped` | `Manual Review Required`. Artwork stages: `Cropped`, `Manual Review Required`, `Excluded` (operator).
   - Geometry: the plan's grid, then each inner boundary moves to the middle of the nearest blank gutter (within `crop.search_pct` of a cell), so a drifted grid still crops cleanly.

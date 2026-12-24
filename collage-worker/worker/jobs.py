@@ -144,17 +144,30 @@ def record_image_usage(cur, job_id: int, role: str, model: str, *, mode: str, cu
     return cost, priced
 
 
-PLAN_PROGRESS = ["Sunburst Queued", "Sunburst Processing", "Sunburst Completed", "Cropping", "Cropped"]
+PLAN_PROGRESS = ["Sunburst Queued", "Sunburst Processing", "Sunburst Completed", "Cropping", "Cropped",
+                 "Flare Queued", "Flare Processing", "Flare Completed"]
 
 
 def refresh_plan_status(cur, plan_id: int | None) -> None:
-    """Derive a plan's status from the newest Sunburst job of each of its collages."""
+    """Derive a plan's status from its collages.
+
+    Per Sunburst collage: once it has Flare jobs, those decide (a Sunburst job left in review
+    after its crops were resolved and sent on no longer matters); otherwise its newest Sunburst job.
+    A Flare job replaced by a retry is ignored.
+    """
     if not plan_id:
         return
     cur.execute(
-        "SELECT DISTINCT ON (board_id) state FROM ai_jobs "
-        "WHERE plan_id = %s AND kind = 'sunburst' AND deleted_at IS NULL ORDER BY board_id, id DESC",
-        (plan_id,))
+        """WITH sb AS (SELECT DISTINCT ON (board_id) board_id, state FROM ai_jobs
+                       WHERE plan_id = %s AND kind = 'sunburst' AND deleted_at IS NULL ORDER BY board_id, id DESC),
+                fl AS (SELECT j.board_id, j.state FROM ai_jobs j
+                       WHERE j.plan_id = %s AND j.kind IN ('flare','flare_single') AND j.deleted_at IS NULL
+                         AND NOT EXISTS (SELECT 1 FROM ai_jobs r WHERE r.request_payload->>'retry_of' = j.id::text
+                                         AND r.deleted_at IS NULL))
+           SELECT fl.state FROM fl
+           UNION ALL
+           SELECT sb.state FROM sb WHERE NOT EXISTS (SELECT 1 FROM fl WHERE fl.board_id = sb.board_id)""",
+        (plan_id, plan_id))
     states = [r["state"] for r in cur.fetchall()]
     if not states:
         return

@@ -12,6 +12,7 @@ const STATUS_TONE = {
   Cropping: 'busy',
   Cropped: 'ok',
   Excluded: 'bad',
+  'Flare Completed': 'ok',
   Completed: 'ok',
 };
 

@@ -208,5 +208,6 @@ if ($action === 'audit') {
 require __DIR__ . '/collage/plans.php';
 require __DIR__ . '/collage/sunburst.php';
 require __DIR__ . '/collage/crops.php';
+require __DIR__ . '/collage/flare.php';
 
 collageFail(400, 'Unknown action');

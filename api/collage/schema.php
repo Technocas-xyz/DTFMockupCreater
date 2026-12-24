@@ -314,7 +314,9 @@ function collageSeedDefaults(PDO $db): void {
         // Batch only. A model without Batch support is replaced by its fallback.
         'processing' => ['mode' => 'batch', 'allow_synchronous' => false],
         'sunburst' => ['quality' => 'medium', 'densities' => [4, 8, 12, 16, 24], 'default_density' => 16, 'output_format' => 'png'],
-        'flare' => ['quality' => 'medium', 'group_size' => 8, 'individual_mode' => false, 'method' => 'edit'],
+        // auto_queue: a cleanly cropped collage goes to Flare once by itself. Grids per group size
+        // (1–8) default to collage-worker/worker/flare.py DEFAULT_GRIDS; add 'grids' here to override.
+        'flare' => ['quality' => 'medium', 'group_size' => 8, 'individual_mode' => false, 'method' => 'edit', 'auto_queue' => true],
         // Output size per density. Geometry is cols x rows; size must be one the model supports.
         'grids' => [
             '4' => ['cols' => 2, 'rows' => 2, 'size' => '1024x1024'],

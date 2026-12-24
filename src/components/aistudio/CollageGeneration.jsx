@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { collageApi, seconds, usd, useFileUrl, when } from './api';
 import ImageViewer from './ImageViewer';
+import FlareQueue, { FlarePanel } from './FlareQueue';
 import { Modal, Notice, Pager, StatusPill, useDebounced } from './kit';
 
 const ACTIVE = ['Sunburst Queued', 'Sunburst Processing', 'Sunburst Completed', 'Cropping'];
@@ -35,6 +36,8 @@ export default function CollageGeneration({ boot }) {
   const [detail, setDetail] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [flareId, setFlareId] = useState(null);
+  const [flareKey, setFlareKey] = useState(0);
   const q = useDebounced(filters.q);
   const timer = useRef(null);
 
@@ -61,6 +64,7 @@ export default function CollageGeneration({ boot }) {
 
   const openJob = useCallback(async (id) => {
     setActiveId(id);
+    setFlareId(null);
     try { setDetail(await collageApi(`action=sunburst_get&id=${id}`)); } catch (e) { setNotice({ kind: 'error', text: e.message }); }
   }, []);
 
@@ -102,6 +106,25 @@ export default function CollageGeneration({ boot }) {
       setBusy(false);
     }
   };
+  const sendToFlare = async (list, individual) => {
+    const per = individual ? 'one design per request' : `${boot?.settings?.flare?.group_size || 8} designs per Flare collage`;
+    if (!window.confirm(`Send the accepted crops of ${list.length} collage(s) to Flare (${per})? Generation is paid and starts automatically.`)) return;
+    setBusy(true);
+    try {
+      const res = await collageApi('action=flare_send', { ids: list, individual });
+      const bad = res.results.filter((r) => !r.ok);
+      const ok = res.results.filter((r) => r.ok);
+      const held = ok.reduce((n, r) => n + (r.in_review || 0), 0);
+      setNotice({
+        kind: bad.length ? (ok.length ? 'warn' : 'error') : 'ok',
+        text: [ok.length ? `${ok.reduce((n, r) => n + r.ready, 0)} crop(s) from ${ok.length} collage(s) will be queued for Flare within a few seconds` : '',
+          held ? `${held} crop(s) still in review were left out` : '', ...bad.map((r) => `${r.code || r.id}: ${r.error}`)].filter(Boolean).join('. '),
+      });
+      setSelected(new Set());
+      setTimeout(() => setFlareKey((k) => k + 1), 8000);
+    } catch (e) { setNotice({ kind: 'error', text: e.message }); } finally { setBusy(false); }
+  };
+
   const retry = (list) => {
     if (window.confirm(`Generate ${list.length} collage(s) again? Each retry is a new paid request.`)) act('sunburst_retry', list, 'queued again');
   };
@@ -148,7 +171,12 @@ export default function CollageGeneration({ boot }) {
           {!filters.deleted ? (
             <>
               <button className="ais-btn ais-primary" disabled={!can.write || !selected.size || busy} onClick={() => retry(ids)}>Retry failed</button>
-              <button className="ais-btn" disabled title="Available when Flare (step 6) is built">Send to Flare</button>
+              <button className="ais-btn" disabled={!can.write || !selected.size || busy || !boot?.effective?.flare?.model}
+                title="Send the accepted crops of the selected collages to Flare. Crops still in review are left out."
+                onClick={() => sendToFlare(ids, false)}>Send to Flare</button>
+              <button className="ais-btn" disabled={!can.write || !selected.size || busy || !boot?.effective?.flare?.model}
+                title="One design per Flare request, for designs that need more accuracy"
+                onClick={() => sendToFlare(ids, true)}>Send individually</button>
               <button className="ais-btn ais-danger" disabled={!can.write || !selected.size || busy} onClick={() => act('sunburst_delete', ids, 'deleted')}>Delete</button>
             </>
           ) : (
@@ -200,16 +228,15 @@ export default function CollageGeneration({ boot }) {
         </div>
         <Pager page={page} perPage={perPage} total={data.total} onPage={setPage} onPerPage={(n) => { setPerPage(n); setPage(1); }} />
 
-        <div className="ais-card ais-dim">
-          <h2 className="ais-section">Flare Redraw Queue</h2>
-          <p className="ais-muted">Built in step 6. Completed Sunburst collages are cropped (step 5) and their artworks are sent to Flare from here.</p>
-        </div>
+        <FlareQueue boot={boot} reloadKey={flareKey} activeId={flareId}
+          onSelect={(id) => { setFlareId(id); setActiveId(null); setDetail(null); }} />
       </div>
 
       <aside className="ais-side">
         <h2 className="ais-section">Preview &amp; Details</h2>
-        {!activeId && <p className="ais-muted">Select a collage to preview it.</p>}
-        {detail && <JobPanel detail={detail} fileUrl={fileUrl} can={can} onNotice={setNotice}
+        {!activeId && !flareId && <p className="ais-muted">Select a collage to preview it.</p>}
+        {flareId && <FlarePanel id={flareId} />}
+        {!flareId && detail && <JobPanel detail={detail} fileUrl={fileUrl} can={can} onNotice={setNotice}
           onChanged={() => { load(true); openJob(detail.job.id); }} />}
       </aside>
     </div>

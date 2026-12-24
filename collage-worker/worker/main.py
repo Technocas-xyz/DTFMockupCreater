@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import astra, config, crop_stage, db, jobs, sunburst
+from . import astra, config, crop_stage, db, flare, jobs, sunburst
 from .jobs import LockLost
 from .openai_client import scrub
 
@@ -41,6 +41,13 @@ def _run_sunburst() -> None:
         log.exception("Sunburst tick failed")
 
 
+def _run_flare() -> None:
+    try:
+        flare.tick()
+    except Exception:
+        log.exception("Flare tick failed")
+
+
 def _run_crop() -> None:
     try:
         crop_stage.tick()
@@ -58,16 +65,20 @@ def main() -> None:
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="astra")  # Astra runs one at a time
     sunburst_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sunburst")
     crop_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="crop")  # CPU work, kept to one thread
-    astra_future = sunburst_future = crop_future = None
-    try:
-        sunburst.startup_recovery()
-    except Exception:
-        log.exception("Sunburst startup recovery failed; the tables may not exist yet. Open the studio once.")
+    flare_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="flare")
+    astra_future = sunburst_future = crop_future = flare_future = None
+    for stage in (sunburst, flare):
+        try:
+            stage.startup_recovery()
+        except Exception:
+            log.exception("%s startup recovery failed; the tables may not exist yet. Open the studio once.", stage.__name__)
     while not stop.is_set():
         try:
             HEARTBEAT.write_text(str(int(time.time())))
             if sunburst_future is None or sunburst_future.done():
                 sunburst_future = sunburst_pool.submit(_run_sunburst)
+            if flare_future is None or flare_future.done():
+                flare_future = flare_pool.submit(_run_flare)
             if crop_future is None or crop_future.done():
                 crop_future = crop_pool.submit(_run_crop)
             if astra_future is None or astra_future.done():
@@ -85,6 +96,7 @@ def main() -> None:
     pool.shutdown(wait=True, cancel_futures=True)
     sunburst_pool.shutdown(wait=True, cancel_futures=True)
     crop_pool.shutdown(wait=True, cancel_futures=True)
+    flare_pool.shutdown(wait=True, cancel_futures=True)
 
 
 def healthcheck() -> int:
